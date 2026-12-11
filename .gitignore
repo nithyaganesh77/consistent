@@ -1,0 +1,15 @@
+node_modules
+dist
+.env
+.env.local
+.env.*.local
+.vapid.server.local
+.wrangler
+.dev.vars
+*.pem
+*.key
+*.log
+.DS_Store
+coverage
+playwright-report
+test-results
