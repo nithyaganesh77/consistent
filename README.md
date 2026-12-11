@@ -59,6 +59,7 @@ Without a `.env` file, DUO runs cleanly in **Local Offline-First Mode** (per-acc
    ```bash
    supabase secrets set VAPID_PUBLIC_KEY=... VAPID_PRIVATE_KEY=... VAPID_SUBJECT=mailto:you@example.com CRON_SECRET=<random-hex>
    supabase functions deploy username-auth
+   supabase functions deploy pinterest-sync
    supabase functions deploy send-push-notifications
    supabase functions deploy export-user-data
    supabase functions deploy delete-user-account
@@ -70,8 +71,8 @@ Without a `.env` file, DUO runs cleanly in **Local Offline-First Mode** (per-acc
 
 ## Pinterest Integration Guide
 - DUO uses only official Pinterest widgets (`https://assets.pinterest.com/js/pinit.js` with `data-pin-build="doBuild"`), strictly complying with Pinterest Developer Guidelines.
-- **Initial Motivation Board:** Pre-configured with your resolved public board `https://www.pinterest.com/nithyaganesh2352005/motivation/` (resolved from `https://pin.it/1kf4XWqm6`).
-- **Add More Links In-App (No Code Changes):** Paste any individual Pinterest Pin URL (`https://www.pinterest.com/pin/<id>/`) or public Board URL (`https://www.pinterest.com/<user>/<board>/`) directly from the Dashboard or **Motivation → Posters**. Saved individual Pins automatically power daily non-repeating rotation, favorites, category filters, and fullscreen viewing.
+- **Initial Motivation Board (Auto-Updating):** Pre-configured with your verified public board `https://www.pinterest.com/nithyaganesh2352005/motivation/`. Simply save new motivational posters to that board inside Pinterest — DUO's official Board widget reflects your updates automatically without copying individual Pin URLs (paired with a 1-tap **Refresh Board** button and 24 original offline daily cards).
+- **Optional Official Pinterest API v5 Auto-Sync (`supabase/functions/pinterest-sync`):** If you ever create a free Pinterest Developer App (`PINTEREST_APP_ID`, `PINTEREST_APP_SECRET` in Supabase secrets), DUO supports read-only OAuth (`boards:read,pins:read`) to pull your board's Pins via `GET /v5/boards/{board_id}/pins`, deduplicate by `pin_id`, preserve creator attribution, and feed them into daily Pin rotation. Without API credentials, DUO requires zero Pinterest app setup and relies cleanly on the live Board widget + daily original cards.
 - **Optional `pin.it` Short-Link Resolver:** Deploy `supabase/functions/resolve-pinterest-url` (follows redirect `Location` headers only—zero scraping, zero paid APIs) to resolve future `pin.it` links directly inside the UI.
 - If a Pin becomes private, deleted, blocked, or offline, DUO automatically displays an original offline-ready motivational poster while preserving the **Open on Pinterest** link.
 - Users can disable external third-party embeds completely under **Profile → Settings → Disable External Third-Party Embeds**.

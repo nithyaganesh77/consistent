@@ -104,6 +104,8 @@ interface PinterestEmbedProps {
   type: 'pin' | 'board';
   url: string;
   title?: string;
+  creatorAttribution?: string;
+  refreshKey?: number;
   width?: 'small' | 'medium' | 'large';
   boardWidth?: number;
   boardHeight?: number;
@@ -123,6 +125,8 @@ export function PinterestEmbed({
   type,
   url,
   title,
+  creatorAttribution,
+  refreshKey = 0,
   width = 'large',
   boardWidth = 420,
   boardHeight = 320,
@@ -141,7 +145,7 @@ export function PinterestEmbed({
   }, [onUnavailable]);
 
   const canLoadExternal = !disableExternalEmbeds && isOnline;
-  const embedKey = `${type}:${url}:${width}:${boardWidth}:${boardHeight}`;
+  const embedKey = `${type}:${url}:${width}:${boardWidth}:${boardHeight}:${refreshKey}`;
   const widgetTimedOut = timedOutKey === embedKey;
 
   useEffect(() => {
@@ -247,8 +251,11 @@ export function PinterestEmbed({
         ref={containerRef}
         className="flex justify-center overflow-x-auto rounded-2xl bg-zinc-950/60 p-2 border border-white/10 min-h-[180px]"
       />
-      <div className="flex items-center justify-between text-xs text-zinc-400 px-1">
-        <span>Official Pinterest Widget • {title || (type === 'board' ? 'Public Board' : 'Saved Pin')}</span>
+      <div className="flex items-center justify-between text-xs text-zinc-400 px-1 gap-2 flex-wrap">
+        <span className="truncate">
+          Official Pinterest Widget • {title || (type === 'board' ? 'Public Board' : 'Saved Pin')}
+          {creatorAttribution ? ` • ${creatorAttribution}` : ''}
+        </span>
         <a
           href={url}
           target="_blank"

@@ -260,6 +260,10 @@ interface AppContextValue {
   deletePersonalReward: (rewardId: string) => Promise<void>;
 
   // Pinterest & Motivation actions
+  pinterestApiStatus: { apiConfigured: boolean; connected: boolean; lastSyncedAt?: string | null };
+  checkPinterestApiStatus: () => Promise<void>;
+  startPinterestApiConnect: () => Promise<{ ok: boolean; message: string }>;
+  syncPinterestBoardNow: (boardUrl?: string) => Promise<{ ok: boolean; message: string }>;
   addPinterestPin: (pin: Omit<PinterestPinItem, 'id' | 'createdAt' | 'isAvailable'>) => Promise<void>;
   removePinterestPin: (pinId: string) => Promise<void>;
   markPinUnavailable: (pinId: string) => Promise<void>;
@@ -326,6 +330,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
   const [celebrationModal, setCelebrationModal] = useState<AppContextValue['celebrationModal']>(null);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [pinterestApiStatus, setPinterestApiStatus] = useState<{
+    apiConfigured: boolean;
+    connected: boolean;
+    lastSyncedAt?: string | null;
+  }>({ apiConfigured: false, connected: false, lastSyncedAt: null });
 
   const pushToast = useCallback((title: string, description?: string, tone: ToastNotice['tone'] = 'emerald') => {
     const id = generateId('toast');
@@ -499,7 +508,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           if (u && mounted) {
             await hydrateSupabaseUser(u);
           }
-          // Clean up /auth/callback?code=... after PKCE session hydration
+          // Handle official Pinterest API v5 OAuth callback if configured
+          if (typeof window !== 'undefined' && window.location.pathname === '/pinterest/callback') {
+            const pParams = new URLSearchParams(window.location.search);
+            const pCode = pParams.get('code');
+            const pState = pParams.get('state');
+            if (pCode && pState && u) {
+              await supabase.functions
+                .invoke('pinterest-sync', {
+                  body: { action: 'exchange_code', code: pCode, state: pState },
+                })
+                .then(async () => {
+                  await supabase?.functions.invoke('pinterest-sync', {
+                    body: { action: 'sync_board_pins' },
+                  });
+                  if (mounted) await hydrateSupabaseUser(u);
+                })
+                .catch(() => undefined);
+            }
+            window.history.replaceState({}, document.title, '/');
+          }
+          // Clean up /auth/callback?code=... after session hydration
           if (
             typeof window !== 'undefined' &&
             (window.location.pathname === '/auth/callback' || window.location.search.includes('code='))
@@ -1939,11 +1968,95 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   // ---------------- PINTEREST & MOTIVATION ----------------
+  const checkPinterestApiStatus = useCallback(async () => {
+    if (!supabase || !userId) {
+      setPinterestApiStatus({ apiConfigured: false, connected: false, lastSyncedAt: null });
+      return;
+    }
+    try {
+      const { data, error } = await supabase.functions.invoke('pinterest-sync', {
+        body: { action: 'status' },
+      });
+      if (!error && data) {
+        setPinterestApiStatus({
+          apiConfigured: Boolean(data.apiConfigured),
+          connected: Boolean(data.connected),
+          lastSyncedAt: data.lastSyncedAt ? String(data.lastSyncedAt) : null,
+        });
+      }
+    } catch {
+      setPinterestApiStatus({ apiConfigured: false, connected: false, lastSyncedAt: null });
+    }
+  }, [userId]);
+
+  const startPinterestApiConnect = useCallback(async () => {
+    if (!supabase) {
+      return {
+        ok: false,
+        message: 'Live Board widget active — API v5 sync requires Supabase backend deployment.',
+      };
+    }
+    const { data, error } = await supabase.functions.invoke('pinterest-sync', {
+      body: {
+        action: 'get_auth_url',
+        redirectUri: `${window.location.origin}/pinterest/callback`,
+      },
+    });
+    if (error || !data?.ok || !data?.authUrl) {
+      return {
+        ok: false,
+        message:
+          (data && typeof data.message === 'string' && data.message) ||
+          'Pinterest API credentials are not configured; your Board widget still auto-updates live.',
+      };
+    }
+    window.location.assign(String(data.authUrl));
+    return { ok: true, message: 'Redirecting to Pinterest authorization...' };
+  }, []);
+
+  const syncPinterestBoardNow = useCallback(
+    async (boardUrl?: string) => {
+      if (!supabase || !userId) {
+        return {
+          ok: false,
+          message: 'Live Board widget automatically reflects newly saved posters.',
+        };
+      }
+      const { data, error } = await supabase.functions.invoke('pinterest-sync', {
+        body: { action: 'sync_board_pins', boardUrl },
+      });
+      if (error || !data?.ok) {
+        return {
+          ok: false,
+          message:
+            (data && typeof data.message === 'string' && data.message) ||
+            (data && typeof data.error === 'string' && data.error) ||
+            'Could not sync via API right now.',
+        };
+      }
+      const hydrated = await hydrateWorkspaceFromSupabase(
+        userId,
+        workspace?.profile.username || 'warrior',
+        workspace?.profile.displayName || 'Warrior'
+      ).catch(() => null);
+      if (hydrated) {
+        await saveUserWorkspace(userId, hydrated);
+        setWorkspace(hydrated);
+      }
+      await checkPinterestApiStatus();
+      pushToast('Pinterest Board Synced', `Synced ${Number(data.syncedCount ?? 0)} poster(s) from your board.`);
+      return { ok: true, message: `Synced ${Number(data.syncedCount ?? 0)} poster(s).` };
+    },
+    [userId, workspace?.profile.username, workspace?.profile.displayName, checkPinterestApiStatus, pushToast]
+  );
+
   const addPinterestPin = useCallback(
     async (pin: Omit<PinterestPinItem, 'id' | 'createdAt' | 'isAvailable'>) => {
       const pid = generateId('pin');
+      let added = false;
       await commitWorkspace((prev) => {
-        if (prev.pinterestPins.some((p) => p.pinUrl === pin.pinUrl)) return prev;
+        if (prev.pinterestPins.some((p) => p.pinUrl === pin.pinUrl || p.pinId === pin.pinId)) return prev;
+        added = true;
         return {
           ...prev,
           pinterestPins: [
@@ -1952,6 +2065,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ],
         };
       });
+      if (!added) {
+        pushToast('Already Saved', 'This poster is already in your rotation (duplicates skipped).', 'amber');
+        return;
+      }
       if (userId) {
         await queueCloud(
           'upsert_pin',
@@ -1963,6 +2080,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             title: pin.title,
             category_slug: pin.categorySlug,
             collection_name: pin.collectionName,
+            creator_attribution: pin.creatorAttribution ?? '',
+            source_board_url: pin.sourceBoardUrl ?? null,
             linked_habit_id: pin.linkedHabitId ?? null,
             is_available: true,
           },
@@ -2739,6 +2858,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     addPersonalReward,
     redeemPersonalReward,
     deletePersonalReward,
+    pinterestApiStatus,
+    checkPinterestApiStatus,
+    startPinterestApiConnect,
+    syncPinterestBoardNow,
     addPinterestPin,
     removePinterestPin,
     markPinUnavailable,

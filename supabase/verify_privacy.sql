@@ -14,11 +14,17 @@ FROM pg_tables
 WHERE schemaname = 'public'
 ORDER BY tablename;
 
--- 1b. Confirm server-only auth mapping & rate-limit tables have ZERO client policies
+-- 1b. Confirm server-only auth mapping, OAuth token & rate-limit tables have ZERO client policies
 SELECT tablename, policyname, roles
 FROM pg_policies
 WHERE schemaname = 'public'
-  AND tablename IN ('user_auth_identities', 'auth_login_attempts', 'invite_redemption_attempts');
+  AND tablename IN (
+    'user_auth_identities',
+    'auth_login_attempts',
+    'invite_redemption_attempts',
+    'pinterest_oauth_connections',
+    'pinterest_oauth_states'
+  );
 
 -- 2. Confirm private-user-media bucket is strictly private (public = false)
 SELECT id, name, public, file_size_limit, allowed_mime_types

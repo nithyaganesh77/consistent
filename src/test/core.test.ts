@@ -16,7 +16,7 @@ import {
 import { evaluateDifficultySuggestions } from '@/lib/difficulty';
 import { recommendPoster } from '@/lib/posterEngine';
 import { getLocalDateString, shiftDateString } from '@/lib/timezone';
-import type { Habit, HabitLog, WakeupLog } from '@/types/domain';
+import type { Habit, HabitLog, PinterestPinItem, WakeupLog } from '@/types/domain';
 
 function makeHabit(overrides: Partial<Habit> = {}): Habit {
   return {
@@ -132,6 +132,24 @@ describe('Strict Pinterest & YouTube URL Validation (Security)', () => {
     expect(day1.type).toBe('pin');
     expect(day2.type).toBe('pin');
     expect(day2.id).not.toBe(day1.id);
+
+    // Duplicate pinIds/pinUrls must be deduplicated cleanly
+    const dupPins: PinterestPinItem[] = [
+      { ...pins[0], id: 'p1-copy-1', creatorAttribution: '@nithyaganesh2352005' },
+      { ...pins[0], id: 'p1-copy-2', creatorAttribution: '@nithyaganesh2352005' },
+    ];
+    const dedupDay = recommendPoster({
+      localHour: 8,
+      todayDate: '2026-06-10',
+      userInterests: ['discipline'],
+      needsComeback: false,
+      userPins: dupPins,
+      favoritePosters: [],
+      posterHistory: [],
+      disableExternalEmbeds: false,
+      offsetIndex: 1, // falls back to offline card rather than repeating duplicate Pin 1
+    });
+    expect(dedupDay.type).toBe('offline_card');
   });
 
   it('validates YouTube links and converts them to privacy-enhanced youtube-nocookie embeds', () => {

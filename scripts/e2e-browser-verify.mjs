@@ -256,8 +256,13 @@ async function main() {
         throw new Error('Official Pinterest pinit.js / pinit_main.js script was not loaded');
       }
 
-      // Test invalid URL rejection + valid Pin URL addition
-      const linkInput = page.getByPlaceholder(/https:\/\/www\.pinterest\.com\/pin\//i);
+      // Confirm auto-updating board refresh button works without errors
+      await clickVisibleButton(page, /Refresh Board/i);
+      await page.waitForTimeout(300);
+
+      // Expand optional custom link drawer and test invalid URL rejection + valid Pin URL addition
+      await clickVisibleButton(page, /Optional: Add Another Public Board or Pin URL/i);
+      const linkInput = page.getByPlaceholder(/https:\/\/www\.pinterest\.com\/username\/board\//i);
       await linkInput.fill('https://evil.example/not-pinterest');
       await clickVisibleButton(page, /Validate & Save/i);
       await page.getByText(/Pinterest/i).first().waitFor({ timeout: 5000 });
@@ -268,9 +273,9 @@ async function main() {
 
       const savedPinVisible = await page.locator('a[href*="123456789012345678"]').count();
       if (savedPinVisible < 1) {
-        throw new Error('Newly added individual Pinterest Pin link/embed was not rendered');
+        throw new Error('Newly added optional Pinterest Pin link/embed was not rendered');
       }
-      return `Board present + pinit loaded (doBuild=${pinterestState.hasDoBuild}, hydratedWidgets=${pinterestState.hydratedWidgets}) + URL validation passed`;
+      return `Live Board widget + Refresh Board + pinit loaded (doBuild=${pinterestState.hasDoBuild}) + optional URL validation passed`;
     });
 
     // 7. Progress Tab: Analytics, Heatmap & Recharts

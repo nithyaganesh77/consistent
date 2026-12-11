@@ -8,7 +8,7 @@ DUO — Rise Together is engineered from the database up so **friends cannot sur
 - **Solo Freedom & Clean Exit:** Leaving a DUO room deletes only the user's `room_members` row. All personal habits, XP, character unlocks, vision boards, and reflections remain 100% intact.
 
 ## 2. Database & Row Level Security (RLS)
-- **RLS Enabled Everywhere:** `ALTER TABLE ... ENABLE ROW LEVEL SECURITY` + `FORCE ROW LEVEL SECURITY` on all 45 tables (42 core + `invite_redemption_attempts`, `user_auth_identities`, `auth_login_attempts`).
+- **RLS Enabled Everywhere:** `ALTER TABLE ... ENABLE ROW LEVEL SECURITY` + `FORCE ROW LEVEL SECURITY` on all 47 tables (42 core + `invite_redemption_attempts`, `user_auth_identities`, `auth_login_attempts`, `pinterest_oauth_connections`, `pinterest_oauth_states`).
 - **Ownership Enforcement:** All personal tables enforce `auth.uid() = user_id` across `SELECT`, `INSERT`, `UPDATE`, and `DELETE`.
 - **Zero Plaintext Passwords & Zero Email Enumeration:** `user_auth_identities` and `auth_login_attempts` revoke all access from `anon`/`authenticated` (`service_role` only). Passwords are hashed and verified exclusively by Supabase Auth (GoTrue) in cloud mode or salted PBKDF2 (100,000 iterations) in local offline dev mode.
 - **No Broad Joins:** Cross-user access is blocked at the table level. Partner cosmetics are read exclusively through the `get_duo_partner_summary()` `SECURITY DEFINER` function, which verifies `room_members` co-membership and masks optional fields per `sharing_preferences`.

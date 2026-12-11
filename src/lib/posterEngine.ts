@@ -97,7 +97,15 @@ export function recommendPoster(input: PosterRecommendationInput): RecommendedPo
   const offlineCandidates: RecommendedPoster[] = [];
 
   if (!disableExternalEmbeds) {
-    const validPins = userPins.filter((p) => p.isAvailable);
+    // Deduplicate by pinId and canonical pinUrl so daily rotation never shows duplicates
+    const seenKeys = new Set<string>();
+    const validPins = userPins.filter((p) => {
+      if (!p.isAvailable) return false;
+      const key = p.pinId || p.pinUrl;
+      if (seenKeys.has(key)) return false;
+      seenKeys.add(key);
+      return true;
+    });
     const rankedPins = [...validPins].sort((a, b) => {
       const scoreA =
         (targetCategories.includes(a.categorySlug) ? 4 : preferredPool.includes(a.categorySlug) ? 2 : 0) +

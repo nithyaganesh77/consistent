@@ -11,6 +11,7 @@ import {
   Maximize2,
   Mic,
   Plus,
+  RefreshCw,
   ScrollText,
   Search,
   Sparkles,
@@ -95,6 +96,10 @@ function MotivationPageInner({
     markPinUnavailable,
     addPinterestBoard,
     removePinterestBoard,
+    pinterestApiStatus,
+    checkPinterestApiStatus,
+    startPinterestApiConnect,
+    syncPinterestBoardNow,
     toggleFavoritePoster,
     addVaultItem,
     toggleVaultFavorite,
@@ -115,6 +120,9 @@ function MotivationPageInner({
   // Pinterest Gallery state
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [onlyFavorites, setOnlyFavorites] = useState(false);
+  const [boardRefreshKey, setBoardRefreshKey] = useState(0);
+  const [apiSyncing, setApiSyncing] = useState(false);
+  const [showManualLinkForm, setShowManualLinkForm] = useState(false);
   const [smartLinkInput, setSmartLinkInput] = useState('');
   const [smartTitle, setSmartTitle] = useState('');
   const [pinCategory, setPinCategory] = useState('discipline');
@@ -158,7 +166,13 @@ function MotivationPageInner({
     void fetchCloudStorageUsageBytes().then((bytes) => {
       if (bytes !== null) setCloudUsedBytes(bytes);
     });
-  }, [workspace.motivationVault.length, workspace.visionBoardItems.length, workspace.futureSelfMessages.length]);
+    void checkPinterestApiStatus();
+  }, [
+    workspace.motivationVault.length,
+    workspace.visionBoardItems.length,
+    workspace.futureSelfMessages.length,
+    checkPinterestApiStatus,
+  ]);
 
   // Commitment state
   const [commitStatement, setCommitStatement] = useState(
@@ -401,84 +415,185 @@ function MotivationPageInner({
       {/* ==================== TAB 1: PINTEREST POSTER GALLERY ==================== */}
       {subTab === 'gallery' && (
         <div className="space-y-4">
-          {/* Add Official Pinterest Pin or Public Board */}
+          {/* Auto-Updating Official Pinterest Motivation Board & Optional API Sync */}
           <Card className="space-y-4 border-emerald-500/25">
             <div className="flex items-start justify-between gap-2 flex-wrap">
-              <div>
-                <h2 className="font-display font-bold text-base">Connect Official Pinterest Pins & Boards</h2>
+              <div className="space-y-1">
+                <h2 className="font-display font-bold text-base">
+                  Auto-Updating Pinterest Motivation Board
+                </h2>
                 <p className="text-xs text-zinc-400">
-                  Paste real Pinterest Pin URLs or public Board URLs. Rendered via official Pinterest widgets with attribution preserved.
-                </p>
-              </div>
-              <a
-                href={buildPinterestSearchUrl(
-                  activeCategoryObj?.pinterestSearchQuery || 'discipline motivation quotes aesthetic poster'
-                )}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500/15 border border-rose-500/35 px-3 py-2 text-xs font-semibold text-rose-300 hover:bg-rose-500/25"
-              >
-                Find {activeCategoryObj ? activeCategoryObj.name : 'Discipline'} Posters on Pinterest
-                <ExternalLink className="h-3.5 w-3.5" />
-              </a>
-            </div>
-
-            <form onSubmit={handleAddSmartPinterestLink} className="space-y-3 rounded-xl bg-zinc-900/70 p-4 border border-white/10">
-              <div className="text-xs font-semibold text-emerald-300">
-                Add Any Pinterest Link (Individual Pin URL for Daily Rotation OR Public Board URL)
-              </div>
-              <Input
-                value={smartLinkInput}
-                onChange={(e) => {
-                  setSmartLinkInput(e.target.value);
-                  setUrlError('');
-                  setShortLinkHint(null);
-                }}
-                placeholder="https://www.pinterest.com/pin/1234567890/ or https://www.pinterest.com/username/board/"
-                required
-              />
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <Input
-                  value={smartTitle}
-                  onChange={(e) => setSmartTitle(e.target.value)}
-                  placeholder="Optional custom title"
-                />
-                <select
-                  value={pinCategory}
-                  onChange={(e) => setPinCategory(e.target.value)}
-                  className="h-11 rounded-xl bg-zinc-950 border border-white/10 px-2.5 text-xs text-zinc-100"
-                >
-                  {POSTER_CATEGORIES.map((c) => (
-                    <option key={c.slug} value={c.slug}>{c.name}</option>
-                  ))}
-                </select>
-                <Button type="submit" className="w-full">
-                  <Plus className="h-4 w-4" /> Validate & Save
-                </Button>
-              </div>
-              {shortLinkHint && (
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="purple"
-                    disabled={resolvingShortLink}
-                    onClick={() => void handleResolveShortLink()}
-                  >
-                    {resolvingShortLink ? 'Resolving...' : 'Resolve pin.it Link'}
-                  </Button>
+                  Save any poster to your{' '}
                   <a
-                    href={shortLinkHint}
+                    href="https://www.pinterest.com/nithyaganesh2352005/motivation/"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="text-xs text-emerald-400 hover:underline inline-flex items-center gap-1"
+                    className="text-emerald-400 hover:underline font-medium"
                   >
-                    Open on Pinterest to copy canonical URL <ExternalLink className="h-3 w-3" />
-                  </a>
+                    Pinterest Motivation Board
+                  </a>{' '}
+                  — the official Board widget reflects new posters automatically without copying individual Pin links.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setBoardRefreshKey((k) => k + 1);
+                    pushToast('Board Refreshed', 'Official Pinterest Board widget reloaded.');
+                  }}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" /> Refresh Board
+                </Button>
+                <a
+                  href={buildPinterestSearchUrl(
+                    activeCategoryObj?.pinterestSearchQuery || 'discipline motivation quotes aesthetic poster'
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500/15 border border-rose-500/35 px-3 py-2 text-xs font-semibold text-rose-300 hover:bg-rose-500/25"
+                >
+                  Save {activeCategoryObj ? activeCategoryObj.name : 'Discipline'} Posters on Pinterest
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              </div>
+            </div>
+
+            {/* Optional Official Pinterest API v5 Auto-Sync Status */}
+            <div className="rounded-xl bg-zinc-900/70 p-3.5 border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5 text-xs">
+                <div className="font-semibold text-zinc-200">
+                  {pinterestApiStatus.connected
+                    ? 'Pinterest API v5 Auto-Sync Connected'
+                    : pinterestApiStatus.apiConfigured
+                      ? 'Optional Pinterest API v5 Daily Pin Sync Available'
+                      : 'Live Board Widget + Daily Motivational Cards Active'}
+                </div>
+                <p className="text-zinc-400">
+                  {pinterestApiStatus.connected
+                    ? `Synced automatically via official API v5${
+                        pinterestApiStatus.lastSyncedAt
+                          ? ` • Last synced ${pinterestApiStatus.lastSyncedAt.slice(0, 10)}`
+                          : ''
+                      }. Zero duplicate pins.`
+                    : pinterestApiStatus.apiConfigured
+                      ? 'Authorize read-only board access (boards:read, pins:read) to sync individual pins for daily rotation.'
+                      : 'Live Board embeds update from Pinterest automatically alongside 24 original offline-ready daily cards. No manual Pin copying or API billing required.'}
+                </p>
+              </div>
+
+              {pinterestApiStatus.apiConfigured && (
+                <div className="flex items-center gap-2 shrink-0">
+                  {!pinterestApiStatus.connected ? (
+                    <Button
+                      size="sm"
+                      variant="purple"
+                      onClick={async () => {
+                        const res = await startPinterestApiConnect();
+                        if (!res.ok) pushToast('Pinterest API Sync', res.message, 'amber');
+                      }}
+                    >
+                      Connect Pinterest API v5
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={apiSyncing}
+                      onClick={async () => {
+                        setApiSyncing(true);
+                        try {
+                          const res = await syncPinterestBoardNow();
+                          if (!res.ok) pushToast('Sync Notice', res.message, 'amber');
+                        } finally {
+                          setApiSyncing(false);
+                        }
+                      }}
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${apiSyncing ? 'animate-spin' : ''}`} />
+                      {apiSyncing ? 'Syncing...' : 'Sync Board Pins'}
+                    </Button>
+                  )}
                 </div>
               )}
-              {urlError && <p className="text-xs text-rose-400">{urlError}</p>}
-            </form>
+            </div>
+
+            {/* Optional collapsible public Board / Pin link adder (never required) */}
+            <div>
+              <button
+                type="button"
+                onClick={() => setShowManualLinkForm((v) => !v)}
+                className="text-xs text-zinc-400 hover:text-emerald-400 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {showManualLinkForm
+                  ? 'Hide Optional Custom Link Form'
+                  : 'Optional: Add Another Public Board or Pin URL'}
+              </button>
+
+              {showManualLinkForm && (
+                <form
+                  onSubmit={handleAddSmartPinterestLink}
+                  className="mt-3 space-y-3 rounded-xl bg-zinc-900/70 p-4 border border-white/10"
+                >
+                  <div className="text-xs font-semibold text-emerald-300">
+                    Add Extra Public Pinterest Board or Individual Pin URL
+                  </div>
+                  <Input
+                    value={smartLinkInput}
+                    onChange={(e) => {
+                      setSmartLinkInput(e.target.value);
+                      setUrlError('');
+                      setShortLinkHint(null);
+                    }}
+                    placeholder="https://www.pinterest.com/username/board/ or https://www.pinterest.com/pin/1234567890/"
+                    required
+                  />
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <Input
+                      value={smartTitle}
+                      onChange={(e) => setSmartTitle(e.target.value)}
+                      placeholder="Optional custom title"
+                    />
+                    <select
+                      value={pinCategory}
+                      onChange={(e) => setPinCategory(e.target.value)}
+                      className="h-11 rounded-xl bg-zinc-950 border border-white/10 px-2.5 text-xs text-zinc-100"
+                    >
+                      {POSTER_CATEGORIES.map((c) => (
+                        <option key={c.slug} value={c.slug}>{c.name}</option>
+                      ))}
+                    </select>
+                    <Button type="submit" className="w-full">
+                      <Plus className="h-4 w-4" /> Validate & Save
+                    </Button>
+                  </div>
+                  {shortLinkHint && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="purple"
+                        disabled={resolvingShortLink}
+                        onClick={() => void handleResolveShortLink()}
+                      >
+                        {resolvingShortLink ? 'Resolving...' : 'Resolve pin.it Link'}
+                      </Button>
+                      <a
+                        href={shortLinkHint}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-xs text-emerald-400 hover:underline inline-flex items-center gap-1"
+                      >
+                        Open on Pinterest <ExternalLink className="h-3 w-3" />
+                      </a>
+                    </div>
+                  )}
+                  {urlError && <p className="text-xs text-rose-400">{urlError}</p>}
+                </form>
+              )}
+            </div>
           </Card>
 
           {/* 18 Category Filter Strip */}
@@ -576,6 +691,7 @@ function MotivationPageInner({
                         type="board"
                         url={b.boardUrl}
                         title={b.title}
+                        refreshKey={boardRefreshKey}
                         boardWidth={460}
                         boardHeight={320}
                         disableExternalEmbeds={workspace.settings.disableExternalEmbeds}
@@ -642,6 +758,7 @@ function MotivationPageInner({
                         type="pin"
                         url={pin.pinUrl}
                         title={pin.title}
+                        creatorAttribution={pin.creatorAttribution}
                         width="medium"
                         disableExternalEmbeds={workspace.settings.disableExternalEmbeds}
                         isOnline={isOnline}

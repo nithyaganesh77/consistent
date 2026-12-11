@@ -45,8 +45,9 @@ Before promoting DUO from a **Preview Deployment** to real-user **Production**:
    - `supabase/migrations/0003_storage_and_cron.sql`
    - `supabase/migrations/0004_remediation_hardening_and_scheduler.sql`
    - `supabase/migrations/0005_username_auth.sql`
-3. Run `supabase/verify_privacy.sql` to verify RLS is enabled & forced on all 45 tables, zero client policies exist on `user_auth_identities`/`auth_login_attempts`/`invite_redemption_attempts`, `private-user-media` is `public = false`, and Realtime only publishes `duo_public_cards`.
-4. Deploy Edge Functions (`username-auth`, `send-push-notifications`, `export-user-data`, `delete-user-account`, `resolve-pinterest-url`).
+   - `supabase/migrations/0006_pinterest_api_sync.sql`
+3. Run `supabase/verify_privacy.sql` to verify RLS is enabled & forced on all 47 tables, zero client policies exist on `user_auth_identities`/`auth_login_attempts`/`invite_redemption_attempts`/`pinterest_oauth_connections`/`pinterest_oauth_states`, `private-user-media` is `public = false`, and Realtime only publishes `duo_public_cards`.
+4. Deploy Edge Functions (`username-auth`, `pinterest-sync`, `send-push-notifications`, `export-user-data`, `delete-user-account`, `resolve-pinterest-url`).
 5. In **Supabase Dashboard → Authentication → URL Configuration**, set:
    - **Site URL:** `https://<your-project>.pages.dev`
    - **Redirect URLs:**

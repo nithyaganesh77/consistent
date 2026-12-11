@@ -356,17 +356,27 @@ export async function hydrateWorkspaceFromSupabase(
     createdAt: String(b.created_at ?? new Date().toISOString()),
   }));
 
-  const pins: PinterestPinItem[] = ((pinsRes.data as AnyRow[] | null) ?? []).map((pin) => ({
-    id: String(pin.id),
-    pinUrl: String(pin.pin_url),
-    pinId: String(pin.pin_id ?? ''),
-    title: String(pin.title ?? ''),
-    categorySlug: String(pin.category_slug ?? 'discipline'),
-    collectionName: String(pin.collection_name ?? 'My Posters'),
-    linkedHabitId: pin.linked_habit_id ? String(pin.linked_habit_id) : undefined,
-    isAvailable: Boolean(pin.is_available ?? true),
-    createdAt: String(pin.created_at ?? new Date().toISOString()),
-  }));
+  const seenPinKeys = new Set<string>();
+  const pins: PinterestPinItem[] = ((pinsRes.data as AnyRow[] | null) ?? [])
+    .map((pin) => ({
+      id: String(pin.id),
+      pinUrl: String(pin.pin_url),
+      pinId: String(pin.pin_id ?? ''),
+      title: String(pin.title ?? ''),
+      categorySlug: String(pin.category_slug ?? 'discipline'),
+      collectionName: String(pin.collection_name ?? 'My Posters'),
+      creatorAttribution: pin.creator_attribution ? String(pin.creator_attribution) : undefined,
+      sourceBoardUrl: pin.source_board_url ? String(pin.source_board_url) : undefined,
+      linkedHabitId: pin.linked_habit_id ? String(pin.linked_habit_id) : undefined,
+      isAvailable: Boolean(pin.is_available ?? true),
+      createdAt: String(pin.created_at ?? new Date().toISOString()),
+    }))
+    .filter((pin) => {
+      const k = pin.pinId || pin.pinUrl;
+      if (seenPinKeys.has(k)) return false;
+      seenPinKeys.add(k);
+      return true;
+    });
 
   const favoritePosters: string[] = ((favRes.data as AnyRow[] | null) ?? []).map(
     (f) => `${String(f.poster_type)}:${String(f.poster_ref_id)}`

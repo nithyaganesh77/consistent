@@ -5,11 +5,13 @@ import {
   Check,
   ChevronRight,
   Clock,
+  ExternalLink,
   Flame,
   Heart,
   Maximize2,
   Moon,
   Plus,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Sparkles,
@@ -39,9 +41,7 @@ import {
 } from '@/lib/streaks';
 import { recommendPoster } from '@/lib/posterEngine';
 import { evaluateDifficultySuggestions } from '@/lib/difficulty';
-import { OFFLINE_POSTER_CARDS, POSTER_CATEGORIES } from '@/data/posterCategories';
-import { classifyPinterestUrl } from '@/lib/urlValidation';
-import { Input } from '@/components/ui/Primitives';
+import { OFFLINE_POSTER_CARDS } from '@/data/posterCategories';
 
 export function HomePage(props: {
   onOpenMotivateMe: () => void;
@@ -80,20 +80,15 @@ function HomePageInner({
     toggleFavoritePoster,
     recordPosterDisplay,
     markPinUnavailable,
-    addPinterestPin,
-    addPinterestBoard,
     dismissNotification,
     snoozeNotification,
     pushToast,
   } = useApp();
 
   const [posterOffset, setPosterOffset] = useState(0);
+  const [boardRefreshKey, setBoardRefreshKey] = useState(0);
   const [heroPosterView, setHeroPosterView] = useState<'auto' | 'daily' | 'board'>('auto');
   const [fullscreenPoster, setFullscreenPoster] = useState<FullscreenPosterTarget | null>(null);
-  const [showQuickAddPin, setShowQuickAddPin] = useState(false);
-  const [quickUrl, setQuickUrl] = useState('');
-  const [quickCat, setQuickCat] = useState('discipline');
-  const [quickUrlErr, setQuickUrlErr] = useState('');
   const [showNotifs, setShowNotifs] = useState(false);
   const [dismissedRules, setDismissedRules] = useState<string[]>([]);
 
@@ -178,35 +173,6 @@ function HomePageInner({
       Boolean(primaryBoard) &&
       !settings.disableExternalEmbeds);
   const isBoardFav = primaryBoard ? workspace.favoritePosters.includes(`board:${primaryBoard.id}`) : false;
-
-  const handleQuickAddPinterest = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setQuickUrlErr('');
-    const res = classifyPinterestUrl(quickUrl);
-    if (!res.valid) {
-      setQuickUrlErr(res.error);
-      return;
-    }
-    if (res.kind === 'pin') {
-      await addPinterestPin({
-        pinUrl: res.canonicalUrl,
-        pinId: res.pinId,
-        title: `${quickCat.replace(/-/g, ' ')} poster`,
-        categorySlug: quickCat,
-        collectionName: 'My Posters',
-      });
-      setHeroPosterView('daily');
-    } else {
-      await addPinterestBoard({
-        boardUrl: res.canonicalUrl,
-        title: res.suggestedTitle,
-        categorySlug: quickCat,
-      });
-      setHeroPosterView('board');
-    }
-    setQuickUrl('');
-    setShowQuickAddPin(false);
-  };
   const difficultySuggestions = useMemo(
     () =>
       evaluateDifficultySuggestions(habits, habitLogs, wakeupLogs, todayDate).filter(
@@ -374,7 +340,7 @@ function HomePageInner({
                     showingBoard ? 'bg-emerald-500 text-zinc-950 font-semibold' : 'text-zinc-400 hover:text-white'
                   }`}
                 >
-                  Pinterest Board
+                  Live Board
                 </button>
                 <button
                   type="button"
@@ -383,7 +349,7 @@ function HomePageInner({
                     !showingBoard ? 'bg-emerald-500 text-zinc-950 font-semibold' : 'text-zinc-400 hover:text-white'
                   }`}
                 >
-                  Daily Rotation
+                  Daily Card
                 </button>
               </div>
             )}
@@ -403,7 +369,18 @@ function HomePageInner({
                 className={`h-4 w-4 ${(showingBoard ? isBoardFav : isPosterFav) ? 'fill-rose-500 text-rose-500' : ''}`}
               />
             </Button>
-            {!showingBoard && (
+            {showingBoard && primaryBoard ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setBoardRefreshKey((k) => k + 1);
+                  pushToast('Board Refreshed', 'Fetching latest pins saved to your Pinterest board.');
+                }}
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Refresh
+              </Button>
+            ) : (
               <Button size="sm" variant="secondary" onClick={() => setPosterOffset((n) => n + 1)}>
                 Next Poster
               </Button>
@@ -453,6 +430,7 @@ function HomePageInner({
               type="board"
               url={primaryBoard.boardUrl}
               title={primaryBoard.title}
+              refreshKey={boardRefreshKey}
               boardWidth={780}
               boardHeight={300}
               disableExternalEmbeds={settings.disableExternalEmbeds}
@@ -466,6 +444,7 @@ function HomePageInner({
               type="pin"
               url={recommendedPoster.pin.pinUrl}
               title={recommendedPoster.pin.title}
+              creatorAttribution={recommendedPoster.pin.creatorAttribution}
               width="large"
               disableExternalEmbeds={settings.disableExternalEmbeds}
               isOnline={isOnline}
@@ -485,58 +464,33 @@ function HomePageInner({
           )
         )}
 
-        <div className="rounded-xl border border-white/10 bg-zinc-900/60 px-3.5 py-2.5 text-xs space-y-2.5">
+        <div className="rounded-xl border border-white/10 bg-zinc-900/60 px-3.5 py-2.5 text-xs">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <span className="text-zinc-400">
               {workspace.pinterestPins.length > 0
-                ? `${workspace.pinterestPins.length} saved Pin(s) in daily rotation • ${workspace.pinterestBoards.length} board(s)`
-                : 'Add individual Pinterest Pin URLs from your board to power automatic daily rotation.'}
+                ? `${workspace.pinterestPins.length} synced Pin(s) in daily rotation • Live board updates automatically`
+                : 'Auto-updating from your Pinterest Motivation board — save new posters in Pinterest anytime.'}
             </span>
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => setShowQuickAddPin((v) => !v)}
-                className="text-emerald-400 font-semibold hover:text-emerald-300 inline-flex items-center gap-1 cursor-pointer"
-              >
-                <Plus className="h-3.5 w-3.5" /> {showQuickAddPin ? 'Close' : 'Add Pinterest Link'}
-              </button>
+            <div className="flex items-center gap-3 shrink-0">
+              {primaryBoard && (
+                <a
+                  href={primaryBoard.boardUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-emerald-400 font-semibold hover:text-emerald-300 inline-flex items-center gap-1"
+                >
+                  Open Board <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              )}
               <button
                 type="button"
                 onClick={() => setActiveTab('motivation')}
                 className="text-purple-300 font-semibold hover:text-purple-200 inline-flex items-center gap-1 cursor-pointer"
               >
-                Full Gallery <ChevronRight className="h-3.5 w-3.5" />
+                Motivation Hub <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
-
-          {showQuickAddPin && (
-            <form onSubmit={handleQuickAddPinterest} className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-2 border-t border-white/10">
-              <div className="sm:col-span-6">
-                <Input
-                  value={quickUrl}
-                  onChange={(e) => setQuickUrl(e.target.value)}
-                  placeholder="Paste any Pinterest Pin or public Board URL..."
-                  required
-                />
-              </div>
-              <div className="sm:col-span-3">
-                <select
-                  value={quickCat}
-                  onChange={(e) => setQuickCat(e.target.value)}
-                  className="w-full h-11 rounded-xl bg-zinc-950 border border-white/10 px-2.5 text-xs text-zinc-100"
-                >
-                  {POSTER_CATEGORIES.map((c) => (
-                    <option key={c.slug} value={c.slug}>{c.name}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="sm:col-span-3">
-                <Button type="submit" className="w-full">Save Link</Button>
-              </div>
-              {quickUrlErr && <p className="sm:col-span-12 text-xs text-rose-400">{quickUrlErr}</p>}
-            </form>
-          )}
         </div>
       </section>
 

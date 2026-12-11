@@ -292,6 +292,8 @@ export interface PinterestPinItem {
   title: string;
   categorySlug: string;
   collectionName: string;
+  creatorAttribution?: string;
+  sourceBoardUrl?: string;
   linkedHabitId?: string;
   isAvailable: boolean;
   createdAt: string;
