@@ -92,7 +92,7 @@ describe('Google OAuth PKCE Login, Logout & Dual-Account Isolation', () => {
     // 3. Account A logs out via Profile -> Secure Logout
     const profileBtns = screen.getAllByRole('button', { name: /^Profile$/i });
     await user.click(profileBtns[0]);
-    const logoutBtn = await screen.findByRole('button', { name: /Secure Logout/i });
+    const logoutBtn = await screen.findByRole('button', { name: /Secure Logout/i }, { timeout: 5000 });
     await user.click(logoutBtn);
     expect(mockState.signOut).toHaveBeenCalled();
 

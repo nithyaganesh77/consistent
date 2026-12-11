@@ -77,6 +77,14 @@ export async function subscribeToWebPush(userId: string): Promise<{ ok: boolean;
   }
 }
 
+export function isWithinQuietHours(nowHHMM: string, startHHMM: string, endHHMM: string): boolean {
+  if (!startHHMM || !endHHMM) return false;
+  if (startHHMM <= endHHMM) {
+    return nowHHMM >= startHHMM && nowHHMM < endHHMM;
+  }
+  return nowHHMM >= startHHMM || nowHHMM < endHHMM;
+}
+
 export function triggerLocalNotificationPreview(title: string, body: string) {
   if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
     try {

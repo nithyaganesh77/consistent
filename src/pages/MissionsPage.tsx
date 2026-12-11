@@ -8,12 +8,14 @@ import {
   Flame,
   Info,
   Pause,
+  Pencil,
   Play,
   Plus,
   RotateCcw,
   Sunrise,
   Target,
   Timer,
+  Trash2,
   Trophy,
   Volume2,
   VolumeX,
@@ -50,7 +52,9 @@ function MissionsPageInner({
     duoRoom,
     todayDate,
     addHabit,
+    updateHabit,
     archiveHabit,
+    deleteHabit,
     reorderHabits,
     completeHabit,
     undoHabit,
@@ -65,6 +69,11 @@ function MissionsPageInner({
 
   const [subTab, setSubTab] = useState<MissionSubTab>('habits');
   const [showCreateForm, setShowCreateForm] = useState(false);
+  const [editingHabitId, setEditingHabitId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editTargetVal, setEditTargetVal] = useState(30);
+  const [editMinVersion, setEditMinVersion] = useState('');
+  const [editTime, setEditTime] = useState('07:00');
 
   // Create habit state
   const [hName, setHName] = useState('');
@@ -469,6 +478,24 @@ function MissionsPageInner({
                     <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
+                        aria-label={`Edit ${h.name}`}
+                        onClick={() => {
+                          if (editingHabitId === h.id) {
+                            setEditingHabitId(null);
+                          } else {
+                            setEditingHabitId(h.id);
+                            setEditName(h.name);
+                            setEditTargetVal(h.targetValue);
+                            setEditMinVersion(h.minimumVersion);
+                            setEditTime(h.targetTime || '07:00');
+                          }
+                        }}
+                        className="p-1.5 rounded-lg text-zinc-500 hover:text-emerald-400 hover:bg-white/5 cursor-pointer"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
                         aria-label="Move up"
                         onClick={() => moveHabit(idx, -1)}
                         className="p-1.5 rounded-lg text-zinc-500 hover:text-white hover:bg-white/5 cursor-pointer"
@@ -487,12 +514,50 @@ function MissionsPageInner({
                         type="button"
                         aria-label="Archive habit"
                         onClick={() => void archiveHabit(h.id)}
-                        className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-white/5 cursor-pointer"
+                        className="p-1.5 rounded-lg text-zinc-500 hover:text-amber-400 hover:bg-white/5 cursor-pointer"
                       >
                         <Archive className="h-3.5 w-3.5" />
                       </button>
+                      <button
+                        type="button"
+                        aria-label={`Delete ${h.name}`}
+                        onClick={() => void deleteHabit(h.id)}
+                        className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-white/5 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                   </div>
+
+                  {editingHabitId === h.id && (
+                    <div className="rounded-xl bg-zinc-900/90 border border-emerald-500/30 p-3 space-y-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                        <Input value={editName} onChange={(e) => setEditName(e.target.value)} placeholder="Habit name" />
+                        <Input type="number" min={1} value={editTargetVal} onChange={(e) => setEditTargetVal(Number(e.target.value))} />
+                        <Input type="time" value={editTime} onChange={(e) => setEditTime(e.target.value)} />
+                        <Input value={editMinVersion} onChange={(e) => setEditMinVersion(e.target.value)} placeholder="Minimum version" />
+                      </div>
+                      <div className="flex justify-end gap-2">
+                        <Button size="sm" variant="ghost" onClick={() => setEditingHabitId(null)}>Cancel</Button>
+                        <Button
+                          size="sm"
+                          onClick={async () => {
+                            if (!editName.trim()) return;
+                            await updateHabit(h.id, {
+                              name: editName.trim(),
+                              targetValue: Math.max(1, editTargetVal),
+                              targetTime: editTime,
+                              minimumVersion: editMinVersion.trim(),
+                            });
+                            setEditingHabitId(null);
+                            pushToast('Habit updated', 'Schedule history preserved.');
+                          }}
+                        >
+                          Save Changes
+                        </Button>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-white/5">
                     {isDone ? (

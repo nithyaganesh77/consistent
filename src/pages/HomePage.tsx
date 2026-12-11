@@ -83,6 +83,7 @@ function HomePageInner({
     addPinterestPin,
     addPinterestBoard,
     dismissNotification,
+    snoozeNotification,
     pushToast,
   } = useApp();
 
@@ -270,6 +271,13 @@ function HomePageInner({
                     <div className="font-semibold text-zinc-100">{n.title}</div>
                     <p className="text-zinc-400">{n.body}</p>
                     <div className="flex justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => void snoozeNotification(n.id, 15)}
+                        className="text-amber-400 font-medium cursor-pointer"
+                      >
+                        Snooze 15m
+                      </button>
                       <button
                         type="button"
                         onClick={() => {

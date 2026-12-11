@@ -36,6 +36,7 @@ import {
 } from '@/lib/urlValidation';
 import { supabase } from '@/lib/supabase';
 import { compressImageFile } from '@/lib/imageCompress';
+import { validatePrivateMediaFile } from '@/lib/storage';
 import { shiftDateString } from '@/lib/timezone';
 import type { FutureSelfMessage, MotivationVaultItem } from '@/types/domain';
 
@@ -680,6 +681,30 @@ function MotivationPageInner({
             </div>
           </div>
 
+          {/* Poster History Shelf */}
+          {workspace.posterHistory.length > 0 && (
+            <Card className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="font-display font-bold text-sm">Recently Shown Posters (History)</h3>
+                <span className="text-[11px] text-zinc-400">{workspace.posterHistory.length} recorded</span>
+              </div>
+              <div className="flex gap-2 overflow-x-auto pb-1">
+                {[...workspace.posterHistory].reverse().slice(0, 10).map((h, i) => (
+                  <div
+                    key={`${h.posterRefId}-${i}`}
+                    className="shrink-0 rounded-xl border border-white/10 bg-zinc-900/70 px-3 py-2 text-[11px] space-y-0.5 max-w-[200px]"
+                  >
+                    <div className="font-semibold text-emerald-300 capitalize truncate">
+                      {h.categorySlug.replace(/-/g, ' ')}
+                    </div>
+                    <div className="text-zinc-400 truncate">{h.contextReason}</div>
+                    <div className="text-[10px] text-zinc-500">{h.displayedOn}</div>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
+
           <PosterFullscreenModal
             item={fullscreenItem}
             isFavorite={
@@ -722,7 +747,8 @@ function MotivationPageInner({
                 >
                   <option value="quote">Personal Quote / Reason</option>
                   <option value="photo">Personal Photo Upload (Compressed)</option>
-                  <option value="youtube">YouTube Inspirational Video</option>
+                  <option value="video_link">Personal Short Video Upload (≤ 25 MB)</option>
+                  <option value="youtube">YouTube Inspirational Video (Recommended for long videos)</option>
                   <option value="pinterest_pin">Pinterest Pin URL</option>
                 </select>
                 <Input value={vaultTitle} onChange={(e) => setVaultTitle(e.target.value)} placeholder="Title" required />
@@ -748,6 +774,36 @@ function MotivationPageInner({
                   placeholder={vaultType === 'youtube' ? 'https://www.youtube.com/watch?v=...' : 'https://www.pinterest.com/pin/...'}
                   required
                 />
+              )}
+
+              {vaultType === 'video_link' && (
+                <div className="space-y-1.5">
+                  <input
+                    type="file"
+                    accept="video/mp4,video/webm,video/quicktime"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      const check = validatePrivateMediaFile(file);
+                      if (!check.valid) {
+                        pushToast('Video rejected', check.error || 'Invalid video file', 'rose');
+                        return;
+                      }
+                      const reader = new FileReader();
+                      reader.onloadend = () => {
+                        if (typeof reader.result === 'string') {
+                          setVaultMedia({ dataUrl: reader.result, sizeBytes: file.size });
+                          pushToast('Private video ready', `${(file.size / (1024 * 1024)).toFixed(1)} MB validated.`);
+                        }
+                      };
+                      reader.readAsDataURL(file);
+                    }}
+                    className="text-xs text-zinc-400"
+                  />
+                  <p className="text-[11px] text-zinc-500">
+                    Tip: For videos larger than 25 MB, choose &ldquo;YouTube Inspirational Video&rdquo; to protect your 500 MB free-tier storage budget.
+                  </p>
+                </div>
               )}
 
               {vaultType === 'photo' && (
@@ -813,8 +869,11 @@ function MotivationPageInner({
                       </button>
                     </div>
                   </div>
-                  {item.mediaDataUrl && (
+                  {item.mediaDataUrl && item.itemType === 'photo' && (
                     <img src={item.mediaDataUrl} alt={item.title} className="w-full h-44 object-cover rounded-xl" />
+                  )}
+                  {item.mediaDataUrl && item.itemType === 'video_link' && (
+                    <video controls src={item.mediaDataUrl} className="w-full max-h-56 rounded-xl bg-black" />
                   )}
                   {item.itemType === 'youtube' && item.externalUrl && !workspace.settings.disableExternalEmbeds && (
                     <iframe

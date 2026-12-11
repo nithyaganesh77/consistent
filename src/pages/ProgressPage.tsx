@@ -37,8 +37,37 @@ function ProgressPageInner({
   todayDate: string;
 }) {
   const [rangeDays, setRangeDays] = useState<number>(30);
+  const [selectedCalDate, setSelectedCalDate] = useState<string>(todayDate);
 
   const { habits, habitLogs, comebackLogs, focusSessions, xpTransactions, unlockedAchievements } = workspace;
+
+  const monthCalendar = useMemo(() => {
+    const [yearStr, monthStr] = todayDate.split('-');
+    const year = Number(yearStr);
+    const monthIdx = Number(monthStr) - 1;
+    const daysInMonth = new Date(Date.UTC(year, monthIdx + 1, 0)).getUTCDate();
+    const firstDow = new Date(Date.UTC(year, monthIdx, 1)).getUTCDay();
+    const cells: Array<{ date: string; day: number; pct: number; full: number; min: number; eligible: number } | null> = [];
+    for (let i = 0; i < firstDow; i++) cells.push(null);
+    for (let d = 1; d <= daysInMonth; d++) {
+      const date = `${yearStr}-${monthStr}-${String(d).padStart(2, '0')}`;
+      let eligible = 0;
+      let full = 0;
+      let min = 0;
+      for (const h of habits) {
+        if (!isHabitEligibleOnDate(h, date)) continue;
+        eligible++;
+        const log = habitLogs.find((l) => l.habitId === h.id && l.logDate === date);
+        if (log?.status === 'completed') full++;
+        else if (log?.status === 'minimum_completed') min++;
+      }
+      const pct = eligible === 0 ? 0 : Math.round(((full + min) / eligible) * 100);
+      cells.push({ date, day: d, pct, full, min, eligible });
+    }
+    return cells;
+  }, [habits, habitLogs, todayDate]);
+
+  const selectedDayCell = monthCalendar.find((c) => c && c.date === selectedCalDate);
 
   const streaks = useMemo(
     () => computeStreaksAndComeback(habits, habitLogs, todayDate, comebackLogs),
@@ -197,6 +226,49 @@ function ProgressPageInner({
           </div>
         </Card>
       </div>
+
+      {/* Monthly Interactive Calendar View */}
+      <Card className="space-y-3">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <h2 className="font-display font-bold text-sm flex items-center gap-1.5">
+            <Calendar className="h-4 w-4 text-purple-400" /> Monthly Discipline Calendar ({todayDate.slice(0, 7)})
+          </h2>
+          {selectedDayCell && (
+            <span className="text-xs text-zinc-300">
+              <strong>{selectedDayCell.date}</strong>: {selectedDayCell.full} full, {selectedDayCell.min} min / {selectedDayCell.eligible} eligible ({selectedDayCell.pct}%)
+            </span>
+          )}
+        </div>
+        <div className="grid grid-cols-7 gap-1.5 text-center text-[10px] text-zinc-500">
+          {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
+            <div key={d}>{d}</div>
+          ))}
+        </div>
+        <div className="grid grid-cols-7 gap-1.5">
+          {monthCalendar.map((cell, idx) =>
+            cell ? (
+              <button
+                key={cell.date}
+                type="button"
+                onClick={() => setSelectedCalDate(cell.date)}
+                className={`h-9 rounded-lg text-xs font-medium border transition-all cursor-pointer ${
+                  cell.date === selectedCalDate ? 'ring-2 ring-emerald-400' : ''
+                } ${
+                  cell.pct >= 90
+                    ? 'bg-emerald-500/35 border-emerald-400/50 text-emerald-100'
+                    : cell.pct > 0
+                      ? 'bg-purple-500/25 border-purple-400/40 text-purple-100'
+                      : 'bg-zinc-900/70 border-white/5 text-zinc-400'
+                }`}
+              >
+                {cell.day}
+              </button>
+            ) : (
+              <div key={`empty-${idx}`} />
+            )
+          )}
+        </div>
+      </Card>
 
       {/* GitHub-Style 12-Week Contribution Heatmap */}
       <Card className="space-y-3">

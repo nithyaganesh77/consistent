@@ -1,61 +1,25 @@
-# DUO — Rise Together: Development Task Checklist
+# DUO — Rise Together: Project Status & Task Checklist
 
-## Phase 0 — Planning & Verification
-- [x] Inspect workspace and toolchain (Node v24.14.1, npm 11.11.0)
-- [x] Verify official Pinterest widget documentation (`pinit.js`, `data-pin-do`, `data-pin-build`)
-- [x] Verify current Supabase and Cloudflare Pages free-tier limits
-- [x] Create `IMPLEMENTATION_PLAN.md`
-- [x] Create `ARCHITECTURE.md`
-- [x] Create `DATABASE_SCHEMA.md`
-- [x] Create `SECURITY.md`
-- [x] Create `TASKS.md`
+## Application Implementation (All Core & Growth Features Complete)
+- [x] Private personal habit management (14 templates, create, inline edit, reorder, archive, delete, schedule versioning, planned rest days)
+- [x] Daily missions checklist with Full Complete, Minimum Complete, Planned Rest, and Undo with exact XP/coin rollback
+- [x] Dedicated Wake-Up Challenge (actual check-in timestamp vs. self-reported wake time, grace period, sleep tracking, weekly chart, native phone alarm guidance)
+- [x] Guided 7-step Morning Routine & Private Evening Reflection (5 prompts, 4 ratings, bedtime reminder)
+- [x] Original animated SVG Characters (7 styles, 7 evolution stages, customization studio, private user animations vs. enforced neutral friend idle animation)
+- [x] Transactional/idempotent XP, Levels, Virtual Coins, 17 Achievements, Virtual Reward Shop (coins only), and Personal Real-Life Rewards
+- [x] Never Miss Twice Comeback System, Emergency Easy Mode, Procrastination Rescue ("I don't feel like doing it" + 2m/5m timer), and Rule-Based Smart Difficulty Adjustment
+- [x] Official Pinterest Integration: resolved `https://pin.it/1kf4XWqm6` → `https://www.pinterest.com/nithyaganesh2352005/motivation/`, official `embedBoard` & `embedPin` widgets, unified in-app link importer, non-repeating daily rotation for saved Pins, 18 categories, favorites, history shelf, fullscreen viewer, offline fallback cards, and privacy kill-switch
+- [x] Motivation Vault (compressed photos, ≤ 25 MB private videos, `youtube-nocookie.com` embeds, Pinterest Pins, quotes, 500 MB soft budget tracker) & Fullscreen "MOTIVATE ME" action screen
+- [x] Vision Board (with fullscreen presentation), Future Me (letters + `MediaRecorder` voice notes + 7/30/90/180/365d revisit schedule), Personal Commitments, Timestamp-Accurate Focus Timer (with gentle Web Audio soundscapes), and Personal Challenges (with printable Completion Certificate)
+- [x] Personal Analytics (interactive monthly calendar, 12-week heatmap, Recharts bar/area charts, per-habit consistency, transformation timeline)
+- [x] Smart Notifications (VAPID keypair generated, quiet hours, 9 category toggles, 15m snooze, notification history, Test Reminder, Service Worker push receiver, Supabase Edge Function dispatcher)
+- [x] PWA & Offline Support (`manifest.webmanifest`, SVG/maskable icons, `sw.js`, IndexedDB offline completion queue, `beforeinstallprompt` install button, iOS/Android install guide, logout cache purge)
+- [x] Strict Zero-Surveillance Privacy Architecture (42-table normalized PostgreSQL schema, `FORCE ROW LEVEL SECURITY`, owner-only personal tables, scoped `duo_public_cards` + `get_duo_partner_summary()` projection, private photo/video/audio storage bucket RLS)
+- [x] Quality, Security & Docs (`tsc --noEmit`, `eslint src`, 25/25 Vitest tests, `vite build`, secret scanner, `README.md`, `DEPLOYMENT.md`, `GOOGLE_OAUTH_SETUP.md`, `TEST_REPORT.md`, `COST_REPORT.md`, `SECURITY.md`, `ARCHITECTURE.md`, `DATABASE_SCHEMA.md`)
 
-## Phase 1 — Foundation
-- [x] Scaffold Vite + React + TypeScript + Tailwind CSS + Framer Motion + Lucide + Recharts + Supabase + idb + Vitest
-- [x] Configure design system tokens (dark mode default, light mode toggle, emerald/purple accents, glassmorphism, reduced-motion support)
-- [x] Create complete PostgreSQL schema migration (`supabase/migrations/0001_initial_schema.sql`)
-- [x] Create strict RLS policies & transactional RPCs (`supabase/migrations/0002_rls_and_rpcs.sql`)
-- [x] Create Supabase Storage private bucket policies & cron schedule (`supabase/migrations/0003_storage_and_cron.sql`)
-- [x] Build Auth flow (Email/Password, Google OAuth, Verification, Password Recovery, Local Offline-First Mode separation)
-- [x] Build 10-question Onboarding wizard (skippable, 3 priority habit picks, `Asia/Kolkata` timezone, character setup, DUO Room create/join or Solo)
-- [x] Build Profile & Privacy-first DUO Room management (expiring invite codes, 2-member limit, sharing opt-ins)
-
-## Phase 2 — Core Consistency Features
-- [x] Build 5-tab mobile bottom nav + responsive desktop sidebar
-- [x] Build Main Dashboard (greeting, Daily Poster hero, side-by-side animated characters, Today's Missions, progress ring, streak, quick focus, comeback banner, weekly overview, vision preview)
-- [x] Build Daily Habit Management (14 templates, full CRUD, frequency/weekday/rest-day scheduling, schedule versioning, minimum versions, priority flags, completion + undo)
-- [x] Build Dedicated Wake-Up Challenge (check-in vs self-reported time, grace period, sleep tracking, calendar, weekly chart, native alarm guide)
-- [x] Build Guided Morning Routine & Private Evening Reflection
-- [x] Build Never Miss Twice Comeback System, Emergency Easy Mode & Smart Difficulty Adjustment rules
-
-## Phase 3 — Pinterest Motivation
-- [x] Build official `PinterestEmbed` component (`pinit.js` + `data-pin-build="doBuild"`, Pin & Board support, strict URL validation, privacy kill-switch, offline fallback)
-- [x] Build all 18 Pinterest categories with official search links and curated offline original poster cards (zero invented Pin URLs)
-- [x] Build rule-based Poster Recommendation Engine (context-aware, time-of-day, non-repeating rotation)
-- [x] Build Pinterest Poster Gallery, Collections, Favorites, History & Swipe viewer
-- [x] Build Motivation Vault (Pins, Boards, compressed personal images, YouTube embeds, voice notes, quotes, 500 MB budget tracker)
-- [x] Build Fullscreen "MOTIVATE ME" Experience (7 styles, swipe deck, optional gentle audio, "Start My Mission" CTA)
-
-## Phase 4 — Gamification
-- [x] Build original animated SVG Character Renderer (7 styles, 7 evolution stages, hairstyle/outfit/armor/helmet/color/accessories/background/aura/poses)
-- [x] Enforce private user animations vs neutral friend animations
-- [x] Implement server-validated/idempotent XP ledger, level curve, coin rewards, and undo rollback
-- [x] Build 17 unlockable Achievements with celebration modal
-- [x] Build Virtual Reward Shop (virtual coins only) + Personal Real-Life Rewards
-
-## Phase 5 — Personal Growth
-- [x] Build Vision Board (Pinterest embeds + uploads, captions, target dates, milestones, reorder, fullscreen view)
-- [x] Build Future Me (6 prompts, letters, voice recorder, revisit reminders 7/30/90/180/365d, transformation timeline)
-- [x] Build Personal Commitment Contract system
-- [x] Build Procrastination Rescue ("I don't feel like doing it" + 2m/5m starter timer)
-- [x] Build Distraction-Free Focus Timer (25m/50m/custom, timestamp-accurate, studying character, Web Audio ambient sound, habit linking, stats)
-- [x] Build Personal Challenges (7/21/30/60/90/365d + custom, optional shared DUO room challenge with private logs, printable certificate)
-- [x] Build Personal Analytics (progress rings, GitHub heatmap, Recharts bar/area charts, 7d/30d/90d/year filters)
-
-## Phase 6 — PWA, Security, Notifications, Testing & Documentation
-- [x] Implement Web Push VAPID client subscription, notification preferences, quiet hours, in-app reminders & Supabase Edge Functions (`send-push-notifications`, `export-user-data`, `delete-user-account`)
-- [x] Configure PWA manifest, custom icons, service worker, offline shell, IndexedDB sync queue & logout cleanup
-- [x] Configure Cloudflare Pages `_headers` (strict CSP) and `_redirects`
-- [x] Write automated Vitest + React Testing Library test suite covering XP, streaks, comeback, URL validation, poster engine, timezone, difficulty rules, multi-account privacy isolation & full E2E user flows
-- [ ] Live Chrome DevTools visual QA (requires Chrome remote debugging enabled locally)
-- [x] Write `README.md`, `.env.example`, Supabase setup, Pinterest guide, Cloudflare deployment guide, Mobile install guide, Security checklist & Free-tier limitations
+## External Account & Production Launch Gates (Blocked on Manual Authorization)
+- [x] Cloudflare Wrangler authenticated (`nithyaganesh2352005@gmail.com`, Free Plan, zero duplicate `duo` projects)
+- [ ] **Blocker 1 — Supabase DUO URL & Migrations:** Fix 19-char typo in `.env.local` (`lmxqmcxrnlmktbrbaxj.supabase.co` → exact 20-char DUO project ref), re-authenticate Supabase CLI to the DUO account (currently logged into unrelated `posterandco.india@gmail.com`), and approve applying `0001`, `0002`, `0003` migrations + Edge Function secrets (`VAPID_PRIVATE_KEY` from `.vapid.server.local`).
+- [ ] **Blocker 2 — GitHub CLI Authorization:** Run `gh auth login --web -h github.com -p https` so the private `DUO` repository can be created/reused and connected to Cloudflare Pages (`duo`).
+- [ ] **Blocker 3 — Google Cloud OAuth Credentials:** Create OAuth Web Client in Google Cloud Console (`DUO` project) and paste Client ID & Secret into Supabase Auth → Providers → Google once the exact Supabase callback URL and Cloudflare `pages.dev` URL are ready.
+- [ ] **Blocker 4 — Live HTTPS Post-Deployment Verification:** Run live browser, PWA, push, and cross-account tests once deployed to Cloudflare Pages.

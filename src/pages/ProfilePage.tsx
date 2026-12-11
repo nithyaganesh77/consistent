@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Bell,
   Check,
@@ -74,6 +74,16 @@ export function ProfilePage() {
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [roomErr, setRoomErr] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [installPrompt, setInstallPrompt] = useState<{ prompt: () => Promise<void> } | null>(null);
+
+  useEffect(() => {
+    const handler = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as unknown as { prompt: () => Promise<void> });
+    };
+    window.addEventListener('beforeinstallprompt', handler);
+    return () => window.removeEventListener('beforeinstallprompt', handler);
+  }, []);
 
   if (!workspace) return null;
 
@@ -714,6 +724,55 @@ export function ProfilePage() {
               </div>
             </div>
 
+            <div className="space-y-2 pt-2 border-t border-white/10">
+              <div className="text-xs font-semibold text-zinc-300">Notification Categories (Zero Friend Activity Alerts)</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {(
+                  [
+                    ['morning_motivation', 'Morning Motivation'],
+                    ['wakeup_checkin', 'Wake-Up Check-In'],
+                    ['habit_reminders', 'Habit & Study / Exercise Reminders'],
+                    ['comeback_reminders', 'Never Miss Twice Comeback Reminders'],
+                    ['bedtime_reminders', 'Bedtime Reminders'],
+                    ['evening_reflection', 'Evening Reflection'],
+                    ['future_self', 'Future Me Time Capsules'],
+                    ['challenge_milestones', 'Challenge Milestones'],
+                    ['weekly_summary', 'Weekly Progress Summaries'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <div
+                    key={key}
+                    className="flex items-center justify-between rounded-xl bg-zinc-900/60 border border-white/5 px-3 py-2 text-xs"
+                  >
+                    <span className="text-zinc-300">{label}</span>
+                    <Switch
+                      checked={notificationPrefs.categories[key]}
+                      onChange={(val) =>
+                        void updateNotificationPrefs({
+                          categories: { ...notificationPrefs.categories, [key]: val },
+                        })
+                      }
+                      label={label}
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {workspace.notifications.length > 0 && (
+              <div className="space-y-1.5 pt-2 border-t border-white/10">
+                <div className="text-xs font-semibold text-zinc-300">Recent Notification History</div>
+                <div className="space-y-1 max-h-32 overflow-y-auto">
+                  {workspace.notifications.slice(0, 8).map((n) => (
+                    <div key={n.id} className="text-[11px] flex justify-between gap-2 text-zinc-400">
+                      <span className="truncate">{n.title}: {n.body}</span>
+                      <span className="shrink-0 text-zinc-500">{n.createdAt.slice(0, 10)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <p className="text-[11px] text-zinc-400">
               Web Push delivery is best-effort and never sends friend activity notifications. Always use your native phone alarm for guaranteed wake-up times.
             </p>
@@ -721,9 +780,22 @@ export function ProfilePage() {
 
           {/* Mobile PWA Install Guide */}
           <Card className="space-y-2.5">
-            <h3 className="font-display font-bold text-sm flex items-center gap-2">
-              <Smartphone className="h-4 w-4 text-purple-400" /> Install DUO on Your Phone (PWA)
-            </h3>
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <h3 className="font-display font-bold text-sm flex items-center gap-2">
+                <Smartphone className="h-4 w-4 text-purple-400" /> Install DUO on Your Phone (PWA)
+              </h3>
+              {installPrompt && (
+                <Button
+                  size="sm"
+                  onClick={async () => {
+                    await installPrompt.prompt();
+                    setInstallPrompt(null);
+                  }}
+                >
+                  Install DUO App
+                </Button>
+              )}
+            </div>
             <ul className="text-xs text-zinc-300 space-y-1.5 list-disc pl-5">
               <li><strong>Android (Chrome):</strong> Tap the browser menu (⋮) → <em>Install app</em> or <em>Add to Home screen</em>.</li>
               <li><strong>iPhone (Safari):</strong> Tap the Share button → <em>Add to Home Screen</em>. Note: iOS requires launching DUO from the Home Screen icon before Web Push notifications can be enabled.</li>

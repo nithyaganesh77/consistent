@@ -213,6 +213,7 @@ interface AppContextValue {
   addHabit: (habit: Omit<Habit, 'id' | 'userId' | 'createdAt' | 'scheduleVersions' | 'sortOrder'>) => Promise<void>;
   updateHabit: (habitId: string, patch: Partial<Habit>) => Promise<void>;
   archiveHabit: (habitId: string) => Promise<void>;
+  deleteHabit: (habitId: string) => Promise<void>;
   reorderHabits: (orderedIds: string[]) => Promise<void>;
   completeHabit: (habitId: string, status?: 'completed' | 'minimum_completed' | 'planned_rest', actualValue?: number, logDate?: string) => Promise<void>;
   undoHabit: (habitId: string, logDate?: string) => Promise<void>;
@@ -259,6 +260,7 @@ interface AppContextValue {
   saveDailyPlan: (plan: DailyPlan) => Promise<void>;
   saveDailyReflection: (refl: Omit<DailyReflection, 'createdAt'>) => Promise<void>;
   dismissNotification: (id: string) => Promise<void>;
+  snoozeNotification: (id: string, minutes?: number) => Promise<void>;
   addInAppNotification: (n: Omit<AppNotification, 'id' | 'createdAt'>) => Promise<void>;
 }
 
@@ -1054,6 +1056,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         habits: prev.habits.map((h) => (h.id === habitId ? { ...h, archivedAt: new Date().toISOString() } : h)),
       }));
       pushToast('Habit archived', 'Historical logs remain intact in your analytics.', 'purple');
+    },
+    [commitWorkspace, pushToast]
+  );
+
+  const deleteHabit = useCallback(
+    async (habitId: string) => {
+      await commitWorkspace((prev) => ({
+        ...prev,
+        habits: prev.habits.filter((h) => h.id !== habitId),
+        habitLogs: prev.habitLogs.filter((l) => l.habitId !== habitId),
+      }));
+      pushToast('Habit deleted', 'The habit was removed from your list.', 'rose');
     },
     [commitWorkspace, pushToast]
   );
@@ -1929,6 +1943,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [commitWorkspace]
   );
 
+  const snoozeNotification = useCallback(
+    async (id: string, minutes = 15) => {
+      const snoozedUntil = new Date(Date.now() + minutes * 60 * 1000).toISOString();
+      await commitWorkspace((prev) => ({
+        ...prev,
+        notifications: prev.notifications.map((n) => (n.id === id ? { ...n, snoozedUntil } : n)),
+      }));
+      pushToast(`Snoozed for ${minutes}m`, 'We’ll gently nudge you again shortly.', 'amber');
+    },
+    [commitWorkspace, pushToast]
+  );
+
   const addInAppNotification = useCallback(
     async (n: Omit<AppNotification, 'id' | 'createdAt'>) => {
       await commitWorkspace((prev) => ({
@@ -1979,6 +2005,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     addHabit,
     updateHabit,
     archiveHabit,
+    deleteHabit,
     reorderHabits,
     completeHabit,
     undoHabit,
@@ -2013,6 +2040,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     saveDailyPlan,
     saveDailyReflection,
     dismissNotification,
+    snoozeNotification,
     addInAppNotification,
   };
 
