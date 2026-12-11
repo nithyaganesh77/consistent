@@ -162,6 +162,16 @@ export async function clearOfflineQueueItem(id: string): Promise<void> {
   await db.delete('offline_queue', id);
 }
 
+export async function clearOfflineQueueByKey(idempotencyKey: string): Promise<void> {
+  const db = await getDb();
+  const items: OfflineQueueItem[] = await db.getAll('offline_queue');
+  for (const item of items) {
+    if (item.idempotencyKey === idempotencyKey) {
+      await db.delete('offline_queue', item.id);
+    }
+  }
+}
+
 export async function purgeSessionCachesOnLogout(): Promise<void> {
   const db = await getDb();
   await db.clear('offline_queue');

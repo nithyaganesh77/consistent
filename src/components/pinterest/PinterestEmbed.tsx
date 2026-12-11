@@ -10,20 +10,14 @@ declare global {
   }
 }
 
-function ensurePinterestScriptLoaded(onReady: () => void) {
+function ensurePinterestScriptInjected() {
   if (typeof window === 'undefined') return;
-  if (typeof window.doBuild === 'function') {
-    onReady();
-    return;
-  }
+  if (typeof window.doBuild === 'function') return;
 
   const existing = document.querySelector<HTMLScriptElement>(
     'script[data-duo-pinit="true"], script[src*="assets.pinterest.com/js/pinit"]'
   );
-  if (existing) {
-    existing.addEventListener('load', onReady, { once: true });
-    return;
-  }
+  if (existing) return;
 
   const script = document.createElement('script');
   script.src = 'https://assets.pinterest.com/js/pinit.js';
@@ -31,9 +25,6 @@ function ensurePinterestScriptLoaded(onReady: () => void) {
   script.defer = true;
   script.setAttribute('data-pin-build', 'doBuild');
   script.setAttribute('data-duo-pinit', 'true');
-  script.onload = () => {
-    setTimeout(onReady, 80);
-  };
   document.body.appendChild(script);
 }
 
@@ -181,15 +172,22 @@ export function PinterestEmbed({
     el.appendChild(wrapper);
 
     let active = true;
-    ensurePinterestScriptLoaded(() => {
-      if (!active || !wrapper.isConnected || wrapper.dataset.pinBuilt === '1') return;
+    // pinit.js automatically builds all matching DOM anchors on its first initialization.
+    // Only invoke window.doBuild(wrapper) if pinit_main.js was ALREADY initialized beforehand,
+    // preventing duplicate JSONP builds that cause null parentNode.insertBefore errors.
+    const alreadyInitialized = typeof window.doBuild === 'function';
+    ensurePinterestScriptInjected();
+
+    if (alreadyInitialized) {
       wrapper.dataset.pinBuilt = '1';
       try {
         window.doBuild?.(wrapper);
       } catch {
-        setTimedOutKey(embedKey);
+        window.setTimeout(() => {
+          if (active) setTimedOutKey(embedKey);
+        }, 0);
       }
-    });
+    }
 
     // If widget fails to hydrate (blocked by adblocker, deleted pin, or private pin), show helpful fallback
     const timer = setTimeout(() => {

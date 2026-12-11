@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import type {
   AchievementDef,
   AppNotification,
@@ -29,8 +29,10 @@ import type {
 } from '@/types/domain';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import {
+  clearOfflineQueueByKey,
   createLocalDuoRoom,
   deleteLocalAccount,
+  enqueueOfflineAction,
   generateSaltHex,
   getLocalDuoRoomForUser,
   getOfflineQueue,
@@ -324,6 +326,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     );
   });
   const [workspace, setWorkspace] = useState<UserWorkspaceData | null>(null);
+  const workspaceRef = useRef<UserWorkspaceData | null>(null);
+  const applyWorkspace = useCallback((ws: UserWorkspaceData | null) => {
+    workspaceRef.current = ws;
+    setWorkspace(ws);
+  }, []);
   const [duoRoom, setDuoRoom] = useState<DuoRoomInfo | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [characterAnim, setCharacterAnim] = useState<CharacterAnimationState>('idle');
@@ -335,6 +342,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     connected: boolean;
     lastSyncedAt?: string | null;
   }>({ apiConfigured: false, connected: false, lastSyncedAt: null });
+  const hydratedUserIdRef = useRef<string | null>(null);
+  const authTransitionInProgressRef = useRef(false);
+  const cloudChainRef = useRef<Promise<void>>(Promise.resolve());
 
   const pushToast = useCallback((title: string, description?: string, tone: ToastNotice['tone'] = 'emerald') => {
     const id = generateId('toast');
@@ -373,10 +383,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [workspace?.settings.theme, workspace?.settings.reducedMotion, workspace?.settings.activeShopTheme]);
 
   const queueCloud = useCallback(
-    async (action: string, payload: Record<string, unknown>, idempotencyKey: string) => {
-      if (!supabase) return;
-      const res = await syncOrQueueCloudMutation(action, payload, idempotencyKey, isOnline);
-      setPendingSyncCount(res.pendingCount);
+    (action: string, payload: Record<string, unknown>, idempotencyKey: string): Promise<void> => {
+      if (!supabase) return Promise.resolve();
+      // Persist in durable IndexedDB outbox immediately before network chaining,
+      // so fast tab close/reload mid-flight still replays cleanly on restart.
+      const outboxReady = enqueueOfflineAction({ action, payload, idempotencyKey }).catch(() => undefined);
+      const run = async () => {
+        await outboxReady;
+        const res = await syncOrQueueCloudMutation(action, payload, idempotencyKey, isOnline);
+        if (res.synced) {
+          await clearOfflineQueueByKey(idempotencyKey).catch(() => undefined);
+          const remaining = await getOfflineQueue().catch(() => []);
+          setPendingSyncCount(remaining.length);
+        } else {
+          setPendingSyncCount(res.pendingCount);
+        }
+      };
+      // Serialize cloud mutations in strict causal order (e.g. upsert_habit before complete_habit_tx)
+      const next = cloudChainRef.current.then(run, run);
+      cloudChainRef.current = next;
+      return next;
     },
     [isOnline]
   );
@@ -460,6 +486,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     async function hydrateSupabaseUser(u: { id: string; email?: string; user_metadata?: Record<string, unknown> }) {
       if (!mounted) return;
+      hydratedUserIdRef.current = u.id;
       setUserId(u.id);
       const metaUsername =
         (typeof u.user_metadata?.username === 'string' && u.user_metadata.username) ||
@@ -496,7 +523,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       await saveUserWorkspace(u.id, ws);
       if (!mounted) return;
-      setWorkspace(ws);
+      applyWorkspace(ws);
       await refreshDuoRoomForUser(u.id);
     }
 
@@ -541,7 +568,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             const ws = await loadUserWorkspace(savedUid);
             if (ws) {
               setUserId(savedUid);
-              setWorkspace(ws);
+              applyWorkspace(ws);
               await refreshDuoRoomForUser(savedUid);
             }
           }
@@ -566,7 +593,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             }
           } else if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') && session?.user) {
             setAuthCallbackError(null);
-            void hydrateSupabaseUser(session.user);
+            const skipDuplicateRefresh =
+              event === 'TOKEN_REFRESHED' && hydratedUserIdRef.current === session.user.id;
+            const skipDuringAuthCall =
+              event === 'SIGNED_IN' && authTransitionInProgressRef.current;
+            if (!skipDuplicateRefresh && !skipDuringAuthCall) {
+              void hydrateSupabaseUser(session.user);
+            }
             if (
               typeof window !== 'undefined' &&
               (window.location.pathname === '/auth/callback' || window.location.search.includes('code='))
@@ -574,9 +607,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               window.history.replaceState({}, document.title, '/');
             }
           } else if (event === 'SIGNED_OUT') {
+            hydratedUserIdRef.current = null;
             setPasswordRecoveryMode(false);
             setUserId(null);
-            setWorkspace(null);
+            applyWorkspace(null);
             setDuoRoom(null);
             setActiveTab('home');
           }
@@ -587,113 +621,114 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       mounted = false;
       subscription?.unsubscribe();
     };
-  }, [refreshDuoRoomForUser]);
+  }, [applyWorkspace, refreshDuoRoomForUser]);
 
   // Persist workspace mutations and evaluate achievements atomically
+  // IMPORTANT: Compute synchronously against workspaceRef.current because React 19
+  // batches setState updater functions asynchronously, which would leave outer captures
+  // stale when async callers read them immediately after `await commitWorkspace(...)`.
   const commitWorkspace = useCallback(
-    async (updater: (prev: UserWorkspaceData) => UserWorkspaceData, checkAchievements = false) => {
-      let nextWs: UserWorkspaceData | null = null;
+    async (
+      updater: (prev: UserWorkspaceData) => UserWorkspaceData,
+      checkAchievements = false,
+      onSync?: (finalWs: UserWorkspaceData) => void
+    ) => {
+      const prev = workspaceRef.current;
+      if (!prev) return;
+
+      const oldLevel = prev.character.level;
+      let updated = updater(prev);
       let newlyUnlocked: AchievementDef[] = [];
       let leveledUpTo: { level: number; stage: string } | null = null;
 
-      setWorkspace((prev) => {
-        if (!prev) return prev;
-        const oldLevel = prev.character.level;
-        let updated = updater(prev);
+      // Recompute XP & coins authoritatively from idempotent ledgers
+      const totalXp = Math.max(0, updated.xpTransactions.reduce((s, t) => s + t.amount, 0));
+      const coins = Math.max(0, updated.coinTransactions.reduce((s, t) => s + t.amount, 0));
+      const prog = computeLevelProgress(totalXp);
 
-        // Recompute XP & coins authoritatively from idempotent ledgers
-        const totalXp = Math.max(0, updated.xpTransactions.reduce((s, t) => s + t.amount, 0));
-        const coins = Math.max(0, updated.coinTransactions.reduce((s, t) => s + t.amount, 0));
-        const prog = computeLevelProgress(totalXp);
+      updated = {
+        ...updated,
+        character: {
+          ...updated.character,
+          totalXp,
+          coins,
+          level: prog.level,
+          evolutionStage: prog.evolutionStage,
+        },
+      };
 
-        updated = {
-          ...updated,
-          character: {
-            ...updated.character,
-            totalXp,
-            coins,
-            level: prog.level,
-            evolutionStage: prog.evolutionStage,
-          },
-        };
+      if (checkAchievements) {
+        const dateStr = getLocalDateString(new Date(), updated.profile.timezone || DEFAULT_TIMEZONE);
+        newlyUnlocked = findNewlyUnlockableAchievements(updated, dateStr);
+        if (newlyUnlocked.length > 0) {
+          const nowIso = new Date().toISOString();
+          const newAchEntries = newlyUnlocked.map((a) => ({ achievementId: a.id, unlockedAt: nowIso }));
+          const newXpTx = newlyUnlocked
+            .filter((a) => !updated.xpTransactions.some((tx) => tx.idempotencyKey === `ach:${a.id}`))
+            .map((a) => ({
+              id: generateId('xp'),
+              userId: updated.profile.id,
+              amount: a.xpReward,
+              sourceType: 'achievement',
+              sourceId: a.id,
+              idempotencyKey: `ach:${a.id}`,
+              description: `Achievement: ${a.name}`,
+              createdAt: nowIso,
+            }));
+          const newCoinTx = newlyUnlocked
+            .filter((a) => !updated.coinTransactions.some((tx) => tx.idempotencyKey === `ach:${a.id}`))
+            .map((a) => ({
+              id: generateId('coin'),
+              userId: updated.profile.id,
+              amount: a.coinReward,
+              sourceType: 'achievement',
+              sourceId: a.id,
+              idempotencyKey: `ach:${a.id}`,
+              description: `Achievement: ${a.name}`,
+              createdAt: nowIso,
+            }));
 
-        if (checkAchievements) {
-          const dateStr = getLocalDateString(new Date(), updated.profile.timezone || DEFAULT_TIMEZONE);
-          newlyUnlocked = findNewlyUnlockableAchievements(updated, dateStr);
-          if (newlyUnlocked.length > 0) {
-            const nowIso = new Date().toISOString();
-            const newAchEntries = newlyUnlocked.map((a) => ({ achievementId: a.id, unlockedAt: nowIso }));
-            const newXpTx = newlyUnlocked
-              .filter((a) => !updated.xpTransactions.some((tx) => tx.idempotencyKey === `ach:${a.id}`))
-              .map((a) => ({
-                id: generateId('xp'),
-                userId: updated.profile.id,
-                amount: a.xpReward,
-                sourceType: 'achievement',
-                sourceId: a.id,
-                idempotencyKey: `ach:${a.id}`,
-                description: `Achievement: ${a.name}`,
-                createdAt: nowIso,
-              }));
-            const newCoinTx = newlyUnlocked
-              .filter((a) => !updated.coinTransactions.some((tx) => tx.idempotencyKey === `ach:${a.id}`))
-              .map((a) => ({
-                id: generateId('coin'),
-                userId: updated.profile.id,
-                amount: a.coinReward,
-                sourceType: 'achievement',
-                sourceId: a.id,
-                idempotencyKey: `ach:${a.id}`,
-                description: `Achievement: ${a.name}`,
-                createdAt: nowIso,
-              }));
+          const xpAfterAch = Math.max(
+            0,
+            [...updated.xpTransactions, ...newXpTx].reduce((s, t) => s + t.amount, 0)
+          );
+          const coinsAfterAch = Math.max(
+            0,
+            [...updated.coinTransactions, ...newCoinTx].reduce((s, t) => s + t.amount, 0)
+          );
+          const progAfter = computeLevelProgress(xpAfterAch);
 
-            const xpAfterAch = Math.max(
-              0,
-              [...updated.xpTransactions, ...newXpTx].reduce((s, t) => s + t.amount, 0)
-            );
-            const coinsAfterAch = Math.max(
-              0,
-              [...updated.coinTransactions, ...newCoinTx].reduce((s, t) => s + t.amount, 0)
-            );
-            const progAfter = computeLevelProgress(xpAfterAch);
-
-            updated = {
-              ...updated,
-              unlockedAchievements: [...updated.unlockedAchievements, ...newAchEntries],
-              xpTransactions: [...updated.xpTransactions, ...newXpTx],
-              coinTransactions: [...updated.coinTransactions, ...newCoinTx],
-              character: {
-                ...updated.character,
-                totalXp: xpAfterAch,
-                coins: coinsAfterAch,
-                level: progAfter.level,
-                evolutionStage: progAfter.evolutionStage,
-              },
-            };
-          }
+          updated = {
+            ...updated,
+            unlockedAchievements: [...updated.unlockedAchievements, ...newAchEntries],
+            xpTransactions: [...updated.xpTransactions, ...newXpTx],
+            coinTransactions: [...updated.coinTransactions, ...newCoinTx],
+            character: {
+              ...updated.character,
+              totalXp: xpAfterAch,
+              coins: coinsAfterAch,
+              level: progAfter.level,
+              evolutionStage: progAfter.evolutionStage,
+            },
+          };
         }
-
-        if (updated.character.level > oldLevel) {
-          leveledUpTo = { level: updated.character.level, stage: updated.character.evolutionStage };
-        }
-
-        nextWs = updated;
-        return updated;
-      });
-
-      if (nextWs) {
-        const finalWs = nextWs as UserWorkspaceData;
-        await saveUserWorkspace(finalWs.profile.id, finalWs);
       }
 
+      if (updated.character.level > oldLevel) {
+        leveledUpTo = { level: updated.character.level, stage: updated.character.evolutionStage };
+      }
+
+      // Queue any synchronous cloud mutations BEFORE notifying React UI of state change
+      onSync?.(updated);
+      applyWorkspace(updated);
+      await saveUserWorkspace(updated.profile.id, updated);
+
       if (leveledUpTo) {
-        const lvl = leveledUpTo as { level: number; stage: string };
         triggerCharacterAnim('level_up', 3500);
         setCelebrationModal({
           type: 'level_up',
-          title: `Level ${lvl.level} Reached!`,
-          subtitle: `Rank: ${lvl.stage}. Your discipline is forging a stronger character.`,
+          title: `Level ${leveledUpTo.level} Reached!`,
+          subtitle: `Rank: ${leveledUpTo.stage}. Your discipline is forging a stronger character.`,
           rewardText: 'New cosmetics & evolution milestones unlocked!',
         });
       } else if (newlyUnlocked.length > 0) {
@@ -707,7 +742,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         });
       }
     },
-    [triggerCharacterAnim]
+    [applyWorkspace, triggerCharacterAnim]
   );
 
   // ---------------- AUTH (USERNAME + PASSWORD ONLY) ----------------
@@ -740,34 +775,43 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           return { ok: false, message: msg };
         }
 
-        const { error: sessErr } = await supabase.auth.setSession({
-          access_token: data.session.access_token,
-          refresh_token: data.session.refresh_token,
-        });
-        if (sessErr) return { ok: false, message: sessErr.message };
-
-        // Optional recovery email: trigger Supabase's official verification email link
-        let recoveryNotice = '';
-        if (eCheck.normalized) {
-          const { error: recErr } = await supabase.auth.updateUser(
-            { email: eCheck.normalized },
-            { emailRedirectTo: `${window.location.origin}/auth/recovery` }
-          );
-          if (!recErr) {
-            recoveryNotice = ' Check your inbox to verify your optional recovery email.';
-          }
-        }
-
         const uid = String(data.user.id);
-        const ws = createInitialWorkspace(uid, uCheck.displayUsername, cleanDisplay, eCheck.normalized);
-        await saveUserWorkspace(uid, ws);
-        setUserId(uid);
-        setWorkspace(ws);
-        setDuoRoom(null);
-        return {
-          ok: true,
-          message: `Welcome @${uCheck.displayUsername}!${recoveryNotice}`,
-        };
+        hydratedUserIdRef.current = uid;
+        authTransitionInProgressRef.current = true;
+        try {
+          const { error: sessErr } = await supabase.auth.setSession({
+            access_token: data.session.access_token,
+            refresh_token: data.session.refresh_token,
+          });
+          if (sessErr) {
+            hydratedUserIdRef.current = null;
+            return { ok: false, message: sessErr.message };
+          }
+
+          // Optional recovery email: trigger Supabase's official verification email link
+          let recoveryNotice = '';
+          if (eCheck.normalized) {
+            const { error: recErr } = await supabase.auth.updateUser(
+              { email: eCheck.normalized },
+              { emailRedirectTo: `${window.location.origin}/auth/recovery` }
+            );
+            if (!recErr) {
+              recoveryNotice = ' Check your inbox to verify your optional recovery email.';
+            }
+          }
+
+          const ws = createInitialWorkspace(uid, uCheck.displayUsername, cleanDisplay, eCheck.normalized);
+          await saveUserWorkspace(uid, ws);
+          setUserId(uid);
+          applyWorkspace(ws);
+          setDuoRoom(null);
+          return {
+            ok: true,
+            message: `Welcome @${uCheck.displayUsername}!${recoveryNotice}`,
+          };
+        } finally {
+          authTransitionInProgressRef.current = false;
+        }
       }
 
       if (import.meta.env.PROD) {
@@ -800,11 +844,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       await saveUserWorkspace(uid, ws);
       localStorage.setItem(ACTIVE_LOCAL_USER_KEY, uid);
       setUserId(uid);
-      setWorkspace(ws);
+      applyWorkspace(ws);
       setDuoRoom(null);
       return { ok: true, message: `Account @${uCheck.displayUsername} created! Let’s set up your habits.` };
     },
-    []
+    [applyWorkspace]
   );
 
   const signIn = useCallback(
@@ -828,27 +872,36 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             'Invalid username or password.';
           return { ok: false, message: msg };
         }
-        const { error: sessErr } = await supabase.auth.setSession({
-          access_token: data.session.access_token,
-          refresh_token: data.session.refresh_token,
-        });
-        if (sessErr) return { ok: false, message: sessErr.message };
-
         const uid = String(data.user.id);
-        let ws: UserWorkspaceData | null;
+        hydratedUserIdRef.current = uid;
+        authTransitionInProgressRef.current = true;
         try {
-          ws = await hydrateWorkspaceFromSupabase(uid, uCheck.displayUsername, uCheck.displayUsername);
-        } catch {
-          ws = await loadUserWorkspace(uid);
+          const { error: sessErr } = await supabase.auth.setSession({
+            access_token: data.session.access_token,
+            refresh_token: data.session.refresh_token,
+          });
+          if (sessErr) {
+            hydratedUserIdRef.current = null;
+            return { ok: false, message: sessErr.message };
+          }
+
+          let ws: UserWorkspaceData | null;
+          try {
+            ws = await hydrateWorkspaceFromSupabase(uid, uCheck.displayUsername, uCheck.displayUsername);
+          } catch {
+            ws = await loadUserWorkspace(uid);
+          }
+          if (!ws) {
+            ws = createInitialWorkspace(uid, uCheck.displayUsername, uCheck.displayUsername);
+          }
+          await saveUserWorkspace(uid, ws);
+          setUserId(uid);
+          applyWorkspace(ws);
+          await refreshDuoRoomForUser(uid);
+          return { ok: true, message: 'Signed in successfully.' };
+        } finally {
+          authTransitionInProgressRef.current = false;
         }
-        if (!ws) {
-          ws = createInitialWorkspace(uid, uCheck.displayUsername, uCheck.displayUsername);
-        }
-        await saveUserWorkspace(uid, ws);
-        setUserId(uid);
-        setWorkspace(ws);
-        await refreshDuoRoomForUser(uid);
-        return { ok: true, message: 'Signed in successfully.' };
       }
 
       if (import.meta.env.PROD) {
@@ -887,11 +940,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       localStorage.setItem(ACTIVE_LOCAL_USER_KEY, acc.id);
       setUserId(acc.id);
-      setWorkspace(ws);
+      applyWorkspace(ws);
       await refreshDuoRoomForUser(acc.id);
       return { ok: true, message: 'Welcome back!' };
     },
-    [refreshDuoRoomForUser]
+    [applyWorkspace, refreshDuoRoomForUser]
   );
 
   const requestPasswordReset = useCallback(async (username: string) => {
@@ -988,6 +1041,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signOut = useCallback(async () => {
+    hydratedUserIdRef.current = null;
     if (supabase) {
       await supabase.auth.signOut();
     }
@@ -995,10 +1049,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     await purgeSessionCachesOnLogout();
     setPasswordRecoveryMode(false);
     setUserId(null);
-    setWorkspace(null);
+    applyWorkspace(null);
     setDuoRoom(null);
     setActiveTab('home');
-  }, []);
+  }, [applyWorkspace]);
 
   const deleteAccount = useCallback(async () => {
     if (!userId) return;
@@ -1018,10 +1072,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     localStorage.removeItem(ACTIVE_LOCAL_USER_KEY);
     await purgeSessionCachesOnLogout();
     setUserId(null);
-    setWorkspace(null);
+    applyWorkspace(null);
     setDuoRoom(null);
     pushToast('Account deleted', 'Your personal data has been permanently removed.', 'rose');
-  }, [userId, pushToast]);
+  }, [applyWorkspace, userId, pushToast]);
 
   const exportUserData = useCallback(() => {
     if (!workspace) return;
@@ -1180,83 +1234,95 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       let finalChar: UserWorkspaceData['character'] | null = null;
       let createdHabitsRef: Habit[] = [];
 
-      await commitWorkspace((prev) => {
-        const createdHabits: Habit[] = payload.initialHabits.map((h, idx) => ({
-          ...h,
-          id: generateId('hab'),
-          userId: prev.profile.id,
-          sortOrder: idx,
-          createdAt: nowIso,
-          scheduleVersions: [
-            {
-              versionNumber: 1,
-              validFrom: startDate,
-              frequencyType: h.frequencyType,
-              weekdays: h.weekdays,
-              plannedRestDays: h.plannedRestDays,
-              targetTime: h.targetTime,
-            },
-          ],
-        }));
+      const syncJobs: Promise<void>[] = [];
 
-        finalProfile = {
-          ...prev.profile,
-          ...payload.profilePatch,
-          onboardingCompleted: true,
-        };
-        finalChar = {
-          ...prev.character,
-          characterName: payload.characterName.trim() || payload.profilePatch.displayName || prev.character.characterName,
-          style: payload.characterStyle,
-        };
-        createdHabitsRef = prev.habits.length > 0 ? [] : createdHabits;
+      await commitWorkspace(
+        (prev) => {
+          const createdHabits: Habit[] = payload.initialHabits.map((h, idx) => ({
+            ...h,
+            id: generateId('hab'),
+            userId: prev.profile.id,
+            sortOrder: idx,
+            createdAt: nowIso,
+            scheduleVersions: [
+              {
+                versionNumber: 1,
+                validFrom: startDate,
+                frequencyType: h.frequencyType,
+                weekdays: h.weekdays,
+                plannedRestDays: h.plannedRestDays,
+                targetTime: h.targetTime,
+              },
+            ],
+          }));
 
-        return {
-          ...prev,
-          profile: finalProfile,
-          character: finalChar,
-          habits: prev.habits.length > 0 ? prev.habits : createdHabits,
-        };
-      });
+          finalProfile = {
+            ...prev.profile,
+            ...payload.profilePatch,
+            onboardingCompleted: true,
+          };
+          finalChar = {
+            ...prev.character,
+            characterName: payload.characterName.trim() || payload.profilePatch.displayName || prev.character.characterName,
+            style: payload.characterStyle,
+          };
+          createdHabitsRef = prev.habits.length > 0 ? [] : createdHabits;
 
-      if (finalProfile) {
-        const p = finalProfile as UserProfile;
-        await queueCloud(
-          'upsert_profile',
-          {
-            id: p.id,
-            display_name: p.displayName,
-            timezone: p.timezone,
-            discipline_why: p.disciplineWhy,
-            biggest_goal: p.biggestGoal,
-            struggle_habits: p.struggleHabits,
-            current_wake_time: p.currentWakeTime,
-            target_wake_time: p.targetWakeTime,
-            distractions: p.distractions,
-            dream_life: p.dreamLife,
-            poster_interests: p.posterInterests,
-            onboarding_completed: true,
-            easy_mode_active: p.easyModeActive,
-          },
-          `onboard:profile:${p.id}`
-        );
-      }
-      if (finalChar) {
-        const c = finalChar as UserWorkspaceData['character'];
-        await queueCloud(
-          'upsert_character',
-          {
-            user_id: c.userId,
-            character_name: c.characterName,
-            style: c.style,
-            customization: c.customization,
-          },
-          `onboard:char:${c.userId}`
-        );
-      }
-      for (const h of createdHabitsRef) {
-        await queueCloud('upsert_habit', { habit: h }, `onboard:habit:${h.id}`);
-      }
+          return {
+            ...prev,
+            profile: finalProfile,
+            character: finalChar,
+            habits: prev.habits.length > 0 ? prev.habits : createdHabits,
+          };
+        },
+        false,
+        () => {
+          if (finalProfile) {
+            const p = finalProfile;
+            syncJobs.push(
+              queueCloud(
+                'upsert_profile',
+                {
+                  id: p.id,
+                  display_name: p.displayName,
+                  timezone: p.timezone,
+                  discipline_why: p.disciplineWhy,
+                  biggest_goal: p.biggestGoal,
+                  struggle_habits: p.struggleHabits,
+                  current_wake_time: p.currentWakeTime,
+                  target_wake_time: p.targetWakeTime,
+                  distractions: p.distractions,
+                  dream_life: p.dreamLife,
+                  poster_interests: p.posterInterests,
+                  onboarding_completed: true,
+                  easy_mode_active: p.easyModeActive,
+                },
+                `onboard:profile:${p.id}`
+              )
+            );
+          }
+          if (finalChar) {
+            const c = finalChar;
+            syncJobs.push(
+              queueCloud(
+                'upsert_character',
+                {
+                  user_id: c.userId,
+                  character_name: c.characterName,
+                  style: c.style,
+                  customization: c.customization,
+                },
+                `onboard:char:${c.userId}`
+              )
+            );
+          }
+          for (const h of createdHabitsRef) {
+            syncJobs.push(queueCloud('upsert_habit', { habit: h }, `onboard:habit:${h.id}`));
+          }
+        }
+      );
+
+      await Promise.all(syncJobs);
       pushToast('Your DUO Journey Begins!', 'Focus on your top 3 missions today.');
     },
     [commitWorkspace, queueCloud, pushToast]
@@ -1340,32 +1406,39 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     async (habit: Omit<Habit, 'id' | 'userId' | 'createdAt' | 'scheduleVersions' | 'sortOrder'>) => {
       const nowIso = new Date().toISOString();
       let createdRef: Habit | null = null;
-      await commitWorkspace((prev) => {
-        const dateStr = getLocalDateString(new Date(), prev.profile.timezone || DEFAULT_TIMEZONE);
-        const created: Habit = {
-          ...habit,
-          id: generateId('hab'),
-          userId: prev.profile.id,
-          sortOrder: prev.habits.length,
-          createdAt: nowIso,
-          scheduleVersions: [
-            {
-              versionNumber: 1,
-              validFrom: dateStr,
-              frequencyType: habit.frequencyType,
-              weekdays: habit.weekdays,
-              plannedRestDays: habit.plannedRestDays,
-              targetTime: habit.targetTime,
-            },
-          ],
-        };
-        createdRef = created;
-        return { ...prev, habits: [...prev.habits, created] };
-      });
-      if (createdRef) {
-        const h = createdRef as Habit;
-        await queueCloud('upsert_habit', { habit: h }, `habit:upsert:${h.id}`);
-      }
+      const syncJobs: Promise<void>[] = [];
+      await commitWorkspace(
+        (prev) => {
+          const dateStr = getLocalDateString(new Date(), prev.profile.timezone || DEFAULT_TIMEZONE);
+          const created: Habit = {
+            ...habit,
+            id: generateId('hab'),
+            userId: prev.profile.id,
+            sortOrder: prev.habits.length,
+            createdAt: nowIso,
+            scheduleVersions: [
+              {
+                versionNumber: 1,
+                validFrom: dateStr,
+                frequencyType: habit.frequencyType,
+                weekdays: habit.weekdays,
+                plannedRestDays: habit.plannedRestDays,
+                targetTime: habit.targetTime,
+              },
+            ],
+          };
+          createdRef = created;
+          return { ...prev, habits: [...prev.habits, created] };
+        },
+        false,
+        () => {
+          if (createdRef) {
+            const h = createdRef;
+            syncJobs.push(queueCloud('upsert_habit', { habit: h }, `habit:upsert:${h.id}`));
+          }
+        }
+      );
+      await Promise.all(syncJobs);
       pushToast('Habit added', `"${habit.name}" is ready for today.`);
     },
     [commitWorkspace, queueCloud, pushToast]
@@ -1454,11 +1527,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         });
         return { ...prev, habits: reordered };
       });
-      for (const h of reordered) {
-        if (orderedIds.includes(h.id)) {
-          await queueCloud('upsert_habit', { habit: h }, `habit:order:${h.id}:${h.sortOrder}`);
-        }
-      }
+      await Promise.all(
+        reordered
+          .filter((h) => orderedIds.includes(h.id))
+          .map((h) => queueCloud('upsert_habit', { habit: h }, `habit:order:${h.id}:${h.sortOrder}`))
+      );
     },
     [commitWorkspace, queueCloud]
   );
@@ -2062,13 +2135,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ).catch(() => null);
       if (hydrated) {
         await saveUserWorkspace(userId, hydrated);
-        setWorkspace(hydrated);
+        applyWorkspace(hydrated);
       }
       await checkPinterestApiStatus();
       pushToast('Pinterest Board Synced', `Synced ${Number(data.syncedCount ?? 0)} poster(s) from your board.`);
       return { ok: true, message: `Synced ${Number(data.syncedCount ?? 0)} poster(s).` };
     },
-    [userId, workspace?.profile.username, workspace?.profile.displayName, checkPinterestApiStatus, pushToast]
+    [applyWorkspace, userId, workspace?.profile.username, workspace?.profile.displayName, checkPinterestApiStatus, pushToast]
   );
 
   const addPinterestPin = useCallback(
