@@ -162,6 +162,8 @@ export interface ToastNotice {
 
 interface AppContextValue {
   authMode: 'supabase' | 'local';
+  authCallbackError: string | null;
+  clearAuthCallbackError: () => void;
   isOnline: boolean;
   isLoading: boolean;
   userId: string | null;
@@ -266,6 +268,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const authMode: 'supabase' | 'local' = isSupabaseConfigured ? 'supabase' : 'local';
   const [isOnline, setIsOnline] = useState<boolean>(typeof navigator !== 'undefined' ? navigator.onLine : true);
   const [isLoading, setIsLoading] = useState(true);
+  const [authCallbackError, setAuthCallbackError] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const searchParams = new URLSearchParams(window.location.search);
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const errDesc =
+      searchParams.get('error_description') ||
+      hashParams.get('error_description') ||
+      searchParams.get('error') ||
+      hashParams.get('error');
+    if (errDesc) {
+      window.history.replaceState({}, document.title, '/');
+      return decodeURIComponent(errDesc.replace(/\+/g, ' '));
+    }
+    return null;
+  });
   const [userId, setUserId] = useState<string | null>(null);
   const [workspace, setWorkspace] = useState<UserWorkspaceData | null>(null);
   const [duoRoom, setDuoRoom] = useState<DuoRoomInfo | null>(null);
@@ -404,23 +421,41 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setDuoRoom(localRoom);
   }, []);
 
-  // Load persisted session on startup
+  // Load persisted session on startup & subscribe to Supabase OAuth/Auth state changes
   useEffect(() => {
     let mounted = true;
+
+    async function hydrateSupabaseUser(u: { id: string; email?: string; user_metadata?: Record<string, unknown> }) {
+      if (!mounted) return;
+      setUserId(u.id);
+      let ws = await loadUserWorkspace(u.id);
+      if (!ws) {
+        const metaName =
+          (typeof u.user_metadata?.full_name === 'string' && u.user_metadata.full_name) ||
+          (typeof u.user_metadata?.name === 'string' && u.user_metadata.name) ||
+          (u.email ? u.email.split('@')[0] : 'Warrior');
+        ws = createInitialWorkspace(u.id, u.email || '', metaName);
+        await saveUserWorkspace(u.id, ws);
+      }
+      if (!mounted) return;
+      setWorkspace(ws);
+      await refreshDuoRoomForUser(u.id);
+    }
+
     async function boot() {
       try {
         if (supabase) {
           const { data } = await supabase.auth.getSession();
           const u = data.session?.user;
           if (u && mounted) {
-            setUserId(u.id);
-            let ws = await loadUserWorkspace(u.id);
-            if (!ws) {
-              ws = createInitialWorkspace(u.id, u.email || '', u.user_metadata?.full_name || 'Warrior');
-              await saveUserWorkspace(u.id, ws);
-            }
-            setWorkspace(ws);
-            await refreshDuoRoomForUser(u.id);
+            await hydrateSupabaseUser(u);
+          }
+          // Clean up /auth/callback?code=... after PKCE session hydration
+          if (
+            typeof window !== 'undefined' &&
+            (window.location.pathname === '/auth/callback' || window.location.search.includes('code='))
+          ) {
+            window.history.replaceState({}, document.title, '/');
           }
         } else {
           const savedUid = localStorage.getItem(ACTIVE_LOCAL_USER_KEY);
@@ -440,8 +475,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     }
     void boot();
+
+    // Subscribe to live auth events (Google OAuth PKCE callback, token refresh, sign out)
+    const subscription = supabase
+      ? supabase.auth.onAuthStateChange((event, session) => {
+          if (!mounted) return;
+          if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') && session?.user) {
+            setAuthCallbackError(null);
+            void hydrateSupabaseUser(session.user);
+            if (
+              typeof window !== 'undefined' &&
+              (window.location.pathname === '/auth/callback' || window.location.search.includes('code='))
+            ) {
+              window.history.replaceState({}, document.title, '/');
+            }
+          } else if (event === 'SIGNED_OUT') {
+            setUserId(null);
+            setWorkspace(null);
+            setDuoRoom(null);
+            setActiveTab('home');
+          }
+        }).data.subscription
+      : null;
+
     return () => {
       mounted = false;
+      subscription?.unsubscribe();
     };
   }, [refreshDuoRoomForUser]);
 
@@ -663,9 +722,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         message: 'Google Sign-In requires Supabase Auth configuration (see .env.example & README). Use Email & Password in Local Mode.',
       };
     }
+    setAuthCallbackError(null);
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
-      options: { redirectTo: window.location.origin },
+      options: {
+        redirectTo: `${window.location.origin}/auth/callback`,
+        queryParams: {
+          prompt: 'select_account',
+          access_type: 'online',
+        },
+      },
     });
     if (error) return { ok: false, message: error.message };
     return { ok: true, message: 'Redirecting to Google...' };
@@ -1875,6 +1941,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const value: AppContextValue = {
     authMode,
+    authCallbackError,
+    clearAuthCallbackError: () => setAuthCallbackError(null),
     isOnline,
     isLoading,
     userId,
