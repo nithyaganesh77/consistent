@@ -535,7 +535,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ) {
             window.history.replaceState({}, document.title, '/');
           }
-        } else {
+        } else if (!import.meta.env.PROD) {
           const savedUid = localStorage.getItem(ACTIVE_LOCAL_USER_KEY);
           if (savedUid && mounted) {
             const ws = await loadUserWorkspace(savedUid);
@@ -770,7 +770,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
-      // Local offline-first dev mode (salted PBKDF2 hash, never plaintext)
+      if (import.meta.env.PROD) {
+        return {
+          ok: false,
+          message: 'Cloud authentication service is unavailable. Production mode never falls back to local storage.',
+        };
+      }
+
+      // Local offline-first dev mode ONLY (salted PBKDF2 hash, never plaintext)
       const accounts = await listLocalAccounts();
       if (accounts.some((a) => a.usernameNormalized === uCheck.normalized)) {
         return { ok: false, message: 'That username is already taken. Choose a different username.' };
@@ -844,7 +851,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return { ok: true, message: 'Signed in successfully.' };
       }
 
-      // Local offline-first dev mode with brute-force rate limiting (max 5 failed attempts / 15 min)
+      if (import.meta.env.PROD) {
+        return {
+          ok: false,
+          message: 'Cloud authentication service is unavailable. Production mode never falls back to local storage.',
+        };
+      }
+
+      // Local offline-first dev mode ONLY with brute-force rate limiting (max 5 failed attempts / 15 min)
       const rate = checkLocalLoginRateLimit(uCheck.normalized);
       if (!rate.allowed) {
         return {
@@ -898,6 +912,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         message:
           (data && typeof data.message === 'string' && data.message) ||
           'If this username has a verified recovery email on file, a password reset link has been sent.',
+      };
+    }
+
+    if (import.meta.env.PROD) {
+      return {
+        ok: false,
+        message: 'Cloud authentication service is unavailable.',
       };
     }
 

@@ -272,7 +272,11 @@ export function AuthPage() {
               </div>
             )}
 
-            <Button type="submit" className="w-full" disabled={submitting}>
+            <Button
+              type="submit"
+              className="w-full"
+              disabled={submitting || (import.meta.env.PROD && authMode === 'local')}
+            >
               {passwordRecoveryMode
                 ? 'Update Password'
                 : mode === 'signup'
@@ -306,9 +310,9 @@ export function AuthPage() {
           <div className="rounded-xl border border-amber-500/30 bg-amber-950/30 p-3 text-center text-[11px] text-amber-200 leading-relaxed">
             {import.meta.env.PROD ? (
               <>
-                <strong>Cloud Backend Configuration Required:</strong> Supabase environment variables (
+                <strong>Production Cloud Backend Required:</strong> Supabase environment variables (
                 <code>VITE_SUPABASE_URL</code>, <code>VITE_SUPABASE_PUBLISHABLE_KEY</code>) are not configured on this deployment.
-                Local browser storage is active for preview only — do not rely on it for cross-device production sync.
+                Local development authentication is disabled in production.
               </>
             ) : (
               <>

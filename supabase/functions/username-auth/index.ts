@@ -132,7 +132,7 @@ Deno.serve(async (req: Request) => {
       .eq('ip_hash', ipHash)
       .gte('attempted_at', oneHourAgo);
 
-    if ((regCount ?? 0) >= 10) {
+    if ((regCount ?? 0) >= 25) {
       return json(429, { error: 'Too many registration attempts. Please try again later.' });
     }
 
@@ -252,7 +252,7 @@ Deno.serve(async (req: Request) => {
         .gte('attempted_at', fifteenMinAgo),
     ]);
 
-    if ((userFails ?? 0) >= 5 || (ipFails ?? 0) >= 15) {
+    if ((userFails ?? 0) >= 5 || (ipFails ?? 0) >= 30) {
       return json(429, {
         error: 'Too many failed login attempts. Please wait 15 minutes before trying again.',
       });
@@ -327,14 +327,22 @@ Deno.serve(async (req: Request) => {
       return json(200, genericOk);
     }
 
-    const { count: recCount } = await adminClient
-      .from('auth_login_attempts')
-      .select('id', { count: 'exact', head: true })
-      .eq('action_type', 'recovery')
-      .or(`username_normalized.eq.${usernameNorm},ip_hash.eq.${ipHash}`)
-      .gte('attempted_at', fifteenMinAgo);
+    const [{ count: recUserCount }, { count: recIpCount }] = await Promise.all([
+      adminClient
+        .from('auth_login_attempts')
+        .select('id', { count: 'exact', head: true })
+        .eq('action_type', 'recovery')
+        .eq('username_normalized', usernameNorm)
+        .gte('attempted_at', fifteenMinAgo),
+      adminClient
+        .from('auth_login_attempts')
+        .select('id', { count: 'exact', head: true })
+        .eq('action_type', 'recovery')
+        .eq('ip_hash', ipHash)
+        .gte('attempted_at', fifteenMinAgo),
+    ]);
 
-    if ((recCount ?? 0) >= 3) {
+    if ((recUserCount ?? 0) >= 3 || (recIpCount ?? 0) >= 15) {
       return json(429, { error: 'Too many recovery requests. Please wait 15 minutes.' });
     }
 
