@@ -1,14 +1,26 @@
 // Supabase Edge Function: resolve-pinterest-url
-// Strictly resolves official https://pin.it/<code?> redirect Location headers
-// into canonical https://www.pinterest.com/... Pin or Board URLs.
-// NEVER scrapes page HTML, NEVER downloads images, and NEVER calls paid APIs.
+// SSRF-hardened redirect resolver for official https://pin.it/ short links ONLY.
+// Strict allowlist enforced at EVERY redirect hop; rejects private IPs, localhost,
+// non-HTTPS schemes, and non-Pinterest domains. Uses HEAD only (zero HTML scraping).
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
-const PINTEREST_HOST_REGEX = /^(?:[a-z]{2}\.|www\.)?pinterest\.(?:com|co\.uk|ca|de|fr|in|jp|com\.au|es|it)$/i;
+const PINTEREST_FINAL_HOST = /^(?:[a-z]{2}\.|www\.)?pinterest\.(?:com|co\.uk|ca|de|fr|in|jp|com\.au|es|it)$/i;
+const ALLOWED_HOP_HOSTS = /^(?:pin\.it|api\.pinterest\.com|(?:[a-z]{2}\.|www\.)?pinterest\.(?:com|co\.uk|ca|de|fr|in|jp|com\.au|es|it))$/i;
+
+function isSafePinterestHop(url: URL): boolean {
+  if (url.protocol !== 'https:') return false;
+  if (url.port && url.port !== '443') return false;
+  const host = url.hostname.toLowerCase();
+  // Explicitly block IP literals & internal hosts
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(':') || host === 'localhost' || host.endsWith('.local')) {
+    return false;
+  }
+  return ALLOWED_HOP_HOSTS.test(host);
+}
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
@@ -34,27 +46,43 @@ Deno.serve(async (req) => {
   }
 
   if (current.protocol !== 'https:' || current.hostname.toLowerCase() !== 'pin.it') {
-    return Response.json({ error: 'Only https://pin.it/ short links can be resolved.' }, { status: 400, headers: corsHeaders });
+    return Response.json({ error: 'Only https://pin.it/ short links are permitted.' }, { status: 400, headers: corsHeaders });
   }
 
-  // Follow at most 4 HTTP redirects using HEAD (zero HTML scraping)
-  let nextUrl = current.toString();
+  let nextUrl = current;
   for (let i = 0; i < 4; i++) {
-    const res = await fetch(nextUrl, { method: 'HEAD', redirect: 'manual' });
+    if (!isSafePinterestHop(nextUrl)) {
+      return Response.json({ error: 'Redirect left approved Pinterest domains.' }, { status: 400, headers: corsHeaders });
+    }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    let res: Response;
+    try {
+      res = await fetch(nextUrl.toString(), {
+        method: 'HEAD',
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
+
     const loc = res.headers.get('location');
     if (!loc) break;
     const resolved = new URL(loc, nextUrl);
-    if (resolved.protocol !== 'https:') break;
-    nextUrl = resolved.toString();
-    if (PINTEREST_HOST_REGEX.test(resolved.hostname)) {
-      // Strip tracking/invite query params and return clean canonical path
+    if (!isSafePinterestHop(resolved)) {
+      return Response.json({ error: 'Blocked redirect to unapproved host.' }, { status: 400, headers: corsHeaders });
+    }
+    nextUrl = resolved;
+
+    if (PINTEREST_FINAL_HOST.test(resolved.hostname)) {
       const canonical = `https://www.pinterest.com${resolved.pathname.replace(/\/?$/, '/')}`;
       return Response.json({ ok: true, canonicalUrl: canonical }, { headers: corsHeaders });
     }
   }
 
   return Response.json(
-    { error: 'Could not resolve short link to an official pinterest.com URL.' },
+    { error: 'Could not resolve short link to an official pinterest.com Pin or Board URL.' },
     { status: 422, headers: corsHeaders }
   );
 });

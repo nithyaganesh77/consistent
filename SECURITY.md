@@ -8,12 +8,14 @@ DUO — Rise Together is engineered from the database up so **friends cannot sur
 - **Solo Freedom & Clean Exit:** Leaving a DUO room deletes only the user's `room_members` row. All personal habits, XP, character unlocks, vision boards, and reflections remain 100% intact.
 
 ## 2. Database & Row Level Security (RLS)
-- **RLS Enabled Everywhere:** `ALTER TABLE ... ENABLE ROW LEVEL SECURITY` + `FORCE ROW LEVEL SECURITY` on all 41 tables.
+- **RLS Enabled Everywhere:** `ALTER TABLE ... ENABLE ROW LEVEL SECURITY` + `FORCE ROW LEVEL SECURITY` on all 43 tables (42 core + `invite_redemption_attempts`).
 - **Ownership Enforcement:** All personal tables enforce `auth.uid() = user_id` across `SELECT`, `INSERT`, `UPDATE`, and `DELETE`.
 - **No Broad Joins:** Cross-user access is blocked at the table level. Partner cosmetics are read exclusively through the `get_duo_partner_summary()` `SECURITY DEFINER` function, which verifies `room_members` co-membership and masks optional fields per `sharing_preferences`.
 - **Anti-IDOR & Economy Integrity:**
   - `xp_transactions`, `coin_transactions`, and `user_achievements` disallow arbitrary client-side `UPDATE`/`DELETE` and validate awards server-side via transactional RPCs with `UNIQUE(user_id, idempotency_key)` to stop duplicate XP farming.
-  - Room invite codes are generated with 128-bit entropy, stored as SHA-256 hashes (`code_hash`), single-use, and expire after 24 hours.
+  - Room invite codes are generated with 128-bit entropy (`gen_random_bytes(16)` → 32 hex chars in `0004_remediation_hardening_and_scheduler.sql`), stored only as SHA-256 hashes (`code_hash`), single-use, expire after 24 hours, and are brute-force rate-limited to max 5 failed redemption attempts per user per 15 minutes (`invite_redemption_attempts`).
+  - `resolve-pinterest-url` Edge Function enforces strict HTTPS-only port-443 Pinterest domain allowlisting at every redirect hop (blocking IP literals, `localhost`, `.local`, and private networks) with a 5-second timeout to prevent SSRF.
+  - `npm audit` verified at **0 vulnerabilities** across all 406 production and development dependencies.
   - Database triggers enforce `<= 2` members per `duo_rooms` row.
 
 ## 3. Authentication & Session Security

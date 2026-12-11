@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils';
 
 declare global {
   interface Window {
-    doBuild?: () => void;
+    doBuild?: (el?: HTMLElement) => void;
     __duoPinitLoading?: boolean;
   }
 }
@@ -17,7 +17,9 @@ function ensurePinterestScriptLoaded(onReady: () => void) {
     return;
   }
 
-  const existing = document.querySelector<HTMLScriptElement>('script[data-duo-pinit="true"]');
+  const existing = document.querySelector<HTMLScriptElement>(
+    'script[data-duo-pinit="true"], script[src*="assets.pinterest.com/js/pinit"]'
+  );
   if (existing) {
     existing.addEventListener('load', onReady, { once: true });
     return;
@@ -131,17 +133,16 @@ export function PinterestEmbed({
   className,
 }: PinterestEmbedProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const onUnavailableRef = useRef(onUnavailable);
   const [timedOutKey, setTimedOutKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    onUnavailableRef.current = onUnavailable;
+  }, [onUnavailable]);
 
   const canLoadExternal = !disableExternalEmbeds && isOnline;
   const embedKey = `${type}:${url}:${width}:${boardWidth}:${boardHeight}`;
   const widgetTimedOut = timedOutKey === embedKey;
-
-  // Responsive board width so official widget fits small Android phones cleanly without overflow
-  const responsiveBoardWidth =
-    typeof window !== 'undefined'
-      ? Math.max(220, Math.min(boardWidth, window.innerWidth - 64))
-      : boardWidth;
 
   useEffect(() => {
     if (!canLoadExternal) return;
@@ -149,8 +150,17 @@ export function PinterestEmbed({
     const el = containerRef.current;
     if (!el) return;
 
-    // Rebuild clean official anchor tag for pinit.js
+    // Responsive board width computed on mount/key change so official widget fits compact phones cleanly
+    const responsiveBoardWidth =
+      typeof window !== 'undefined'
+        ? Math.max(220, Math.min(boardWidth, window.innerWidth - 64))
+        : boardWidth;
+
+    // Build clean official anchor tag inside a detached wrapper so pinit_main.js
+    // never hits a null parentNode if React unmounts while JSONP is in flight.
     el.innerHTML = '';
+    const wrapper = document.createElement('div');
+    wrapper.className = 'duo-pin-slot';
     const anchor = document.createElement('a');
     anchor.href = url;
     if (type === 'pin') {
@@ -163,13 +173,15 @@ export function PinterestEmbed({
       anchor.setAttribute('data-pin-scale-width', '80');
     }
     anchor.textContent = title || 'View on Pinterest';
-    el.appendChild(anchor);
+    wrapper.appendChild(anchor);
+    el.appendChild(wrapper);
 
     let active = true;
     ensurePinterestScriptLoaded(() => {
-      if (!active) return;
+      if (!active || !wrapper.isConnected || wrapper.dataset.pinBuilt === '1') return;
+      wrapper.dataset.pinBuilt = '1';
       try {
-        window.doBuild?.();
+        window.doBuild?.(wrapper);
       } catch {
         setTimedOutKey(embedKey);
       }
@@ -181,7 +193,7 @@ export function PinterestEmbed({
       const hydrated = containerRef.current.querySelector('span[class*="PIN_"], iframe');
       if (!hydrated) {
         setTimedOutKey(embedKey);
-        onUnavailable?.();
+        onUnavailableRef.current?.();
       }
     }, 6500);
 
@@ -189,7 +201,7 @@ export function PinterestEmbed({
       active = false;
       clearTimeout(timer);
     };
-  }, [url, type, width, responsiveBoardWidth, boardHeight, title, canLoadExternal, embedKey, onUnavailable]);
+  }, [url, type, width, boardWidth, boardHeight, title, canLoadExternal, embedKey]);
 
   if (!canLoadExternal || widgetTimedOut) {
     return (

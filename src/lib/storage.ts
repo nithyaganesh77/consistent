@@ -96,3 +96,54 @@ export async function deletePrivateMedia(storagePath: string): Promise<void> {
   if (!supabase || !storagePath) return;
   await supabase.storage.from(PRIVATE_MEDIA_BUCKET).remove([storagePath]);
 }
+
+export async function fetchCloudStorageUsageBytes(): Promise<number | null> {
+  if (!supabase) return null;
+  const { data, error } = await supabase.rpc('get_my_storage_usage_bytes');
+  if (error || typeof data !== 'number') return null;
+  return data;
+}
+
+export function dataUrlToBlob(dataUrl: string): Blob {
+  const [header, b64] = dataUrl.split(',');
+  const mime = header.match(/data:([^;]+)/)?.[1] || 'application/octet-stream';
+  const binary = atob(b64 || '');
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
+/**
+ * Uploads private media to Supabase Storage when configured (returning storagePath + expiring signed URL),
+ * or falls back cleanly to a local Data URL in offline/local development mode.
+ */
+export async function uploadMediaWithFallback(
+  userId: string,
+  folder: 'motivation' | 'vision' | 'wakeup' | 'future-me',
+  fileOrBlob: Blob,
+  mimeType: string,
+  onProgress?: (pct: number) => void
+): Promise<{ storagePath?: string; previewUrl: string; sizeBytes: number }> {
+  onProgress?.(20);
+  if (supabase && typeof navigator !== 'undefined' && navigator.onLine) {
+    const uploaded = await uploadPrivateMedia(userId, folder, fileOrBlob, mimeType);
+    onProgress?.(80);
+    const signedUrl = await getExpiringSignedMediaUrl(uploaded.storagePath);
+    onProgress?.(100);
+    return {
+      storagePath: uploaded.storagePath,
+      previewUrl: signedUrl || URL.createObjectURL(fileOrBlob),
+      sizeBytes: uploaded.sizeBytes,
+    };
+  }
+
+  const previewUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () =>
+      typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Could not encode file'));
+    reader.onerror = () => reject(new Error('File read error'));
+    reader.readAsDataURL(fileOrBlob);
+  });
+  onProgress?.(100);
+  return { previewUrl, sizeBytes: fileOrBlob.size };
+}

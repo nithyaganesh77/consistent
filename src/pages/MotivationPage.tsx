@@ -36,7 +36,12 @@ import {
 } from '@/lib/urlValidation';
 import { supabase } from '@/lib/supabase';
 import { compressImageFile } from '@/lib/imageCompress';
-import { validatePrivateMediaFile } from '@/lib/storage';
+import {
+  dataUrlToBlob,
+  fetchCloudStorageUsageBytes,
+  uploadMediaWithFallback,
+  validatePrivateMediaFile,
+} from '@/lib/storage';
 import { shiftDateString } from '@/lib/timezone';
 import type { FutureSelfMessage, MotivationVaultItem } from '@/types/domain';
 
@@ -124,7 +129,10 @@ function MotivationPageInner({
   const [vaultTitle, setVaultTitle] = useState('');
   const [vaultText, setVaultText] = useState('');
   const [vaultUrl, setVaultUrl] = useState('');
-  const [vaultMedia, setVaultMedia] = useState<{ dataUrl: string; sizeBytes: number } | null>(null);
+  const [vaultMedia, setVaultMedia] = useState<{ dataUrl: string; storagePath?: string; sizeBytes: number } | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [cloudUsedBytes, setCloudUsedBytes] = useState<number | null>(null);
   const [vaultCat, setVaultCat] = useState('discipline');
 
   // Vision Board state
@@ -133,7 +141,7 @@ function MotivationPageInner({
   const [visCaption, setVisCaption] = useState('');
   const [visTargetDate, setVisTargetDate] = useState('');
   const [visPinUrl, setVisPinUrl] = useState('');
-  const [visMedia, setVisMedia] = useState<string | undefined>(undefined);
+  const [visMedia, setVisMedia] = useState<{ dataUrl: string; storagePath?: string } | undefined>(undefined);
   const [visFullscreen, setVisFullscreen] = useState(false);
 
   // Future Me state
@@ -142,9 +150,15 @@ function MotivationPageInner({
   const [futBody, setFutBody] = useState('');
   const [futRevisitDays, setFutRevisitDays] = useState<FutureSelfMessage['revisitAfterDays']>(30);
   const [isRecording, setIsRecording] = useState(false);
-  const [voiceDataUrl, setVoiceDataUrl] = useState<string | undefined>(undefined);
+  const [voiceMedia, setVoiceMedia] = useState<{ dataUrl: string; storagePath?: string } | undefined>(undefined);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+
+  React.useEffect(() => {
+    void fetchCloudStorageUsageBytes().then((bytes) => {
+      if (bytes !== null) setCloudUsedBytes(bytes);
+    });
+  }, [workspace.motivationVault.length, workspace.visionBoardItems.length, workspace.futureSelfMessages.length]);
 
   // Commitment state
   const [commitStatement, setCommitStatement] = useState(
@@ -153,10 +167,11 @@ function MotivationPageInner({
   const [commitDays, setCommitDays] = useState(30);
   const [commitReward, setCommitReward] = useState('');
 
-  const usedBytes = useMemo(
+  const localUsedBytes = useMemo(
     () => workspace.motivationVault.reduce((s, item) => s + (item.fileSizeBytes || 0), 0),
     [workspace.motivationVault]
   );
+  const usedBytes = cloudUsedBytes ?? localUsedBytes;
   const usedMb = (usedBytes / (1024 * 1024)).toFixed(2);
   const budgetMb = workspace.settings.storageBudgetMb || 500;
 
@@ -281,6 +296,7 @@ function MotivationPageInner({
       contentText: vaultText.trim(),
       externalUrl: cleanExternal,
       mediaDataUrl: vaultMedia?.dataUrl,
+      storagePath: vaultMedia?.storagePath,
       categorySlug: vaultCat,
       collectionName: 'Personal Vault',
       isFavorite: false,
@@ -290,6 +306,8 @@ function MotivationPageInner({
     setVaultText('');
     setVaultUrl('');
     setVaultMedia(null);
+    setUploadProgress(null);
+    setUploadError(null);
   };
 
   const toggleVoiceRecording = async () => {
@@ -305,14 +323,15 @@ function MotivationPageInner({
       rec.ondataavailable = (ev) => {
         if (ev.data.size > 0) chunksRef.current.push(ev.data);
       };
-      rec.onstop = () => {
+      rec.onstop = async () => {
         const blob = new Blob(chunksRef.current, { type: 'audio/webm' });
-        const reader = new FileReader();
-        reader.onloadend = () => {
-          if (typeof reader.result === 'string') setVoiceDataUrl(reader.result);
-        };
-        reader.readAsDataURL(blob);
         stream.getTracks().forEach((t) => t.stop());
+        try {
+          const uploaded = await uploadMediaWithFallback(workspace.profile.id, 'future-me', blob, 'audio/webm');
+          setVoiceMedia({ dataUrl: uploaded.previewUrl, storagePath: uploaded.storagePath });
+        } catch (err) {
+          pushToast('Voice upload failed', err instanceof Error ? err.message : 'Retry recording', 'rose');
+        }
       };
       recorderRef.current = rec;
       rec.start();
@@ -781,25 +800,40 @@ function MotivationPageInner({
                   <input
                     type="file"
                     accept="video/mp4,video/webm,video/quicktime"
-                    onChange={(e) => {
+                    onChange={async (e) => {
                       const file = e.target.files?.[0];
                       if (!file) return;
+                      setUploadError(null);
                       const check = validatePrivateMediaFile(file);
                       if (!check.valid) {
+                        setUploadError(check.error || 'Invalid video file');
                         pushToast('Video rejected', check.error || 'Invalid video file', 'rose');
                         return;
                       }
-                      const reader = new FileReader();
-                      reader.onloadend = () => {
-                        if (typeof reader.result === 'string') {
-                          setVaultMedia({ dataUrl: reader.result, sizeBytes: file.size });
-                          pushToast('Private video ready', `${(file.size / (1024 * 1024)).toFixed(1)} MB validated.`);
-                        }
-                      };
-                      reader.readAsDataURL(file);
+                      try {
+                        setUploadProgress(10);
+                        const res = await uploadMediaWithFallback(
+                          workspace.profile.id,
+                          'motivation',
+                          file,
+                          file.type,
+                          setUploadProgress
+                        );
+                        setVaultMedia({ dataUrl: res.previewUrl, storagePath: res.storagePath, sizeBytes: res.sizeBytes });
+                        pushToast('Private video ready', `${(res.sizeBytes / (1024 * 1024)).toFixed(1)} MB uploaded privately.`);
+                      } catch (err) {
+                        setUploadProgress(null);
+                        setUploadError(err instanceof Error ? err.message : 'Upload failed — select file again to retry.');
+                      }
                     }}
                     className="text-xs text-zinc-400"
                   />
+                  {uploadProgress !== null && uploadProgress < 100 && (
+                    <div className="h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+                      <div className="h-full bg-emerald-500 transition-all" style={{ width: `${uploadProgress}%` }} />
+                    </div>
+                  )}
+                  {uploadError && <p className="text-xs text-rose-400">{uploadError}</p>}
                   <p className="text-[11px] text-zinc-500">
                     Tip: For videos larger than 25 MB, choose &ldquo;YouTube Inspirational Video&rdquo; to protect your 500 MB free-tier storage budget.
                   </p>
@@ -807,23 +841,42 @@ function MotivationPageInner({
               )}
 
               {vaultType === 'photo' && (
-                <div className="flex items-center gap-3">
+                <div className="space-y-1.5">
                   <input
                     type="file"
                     accept="image/*"
                     onChange={async (e) => {
                       const file = e.target.files?.[0];
                       if (!file) return;
+                      setUploadError(null);
                       try {
+                        setUploadProgress(15);
                         const c = await compressImageFile(file);
-                        setVaultMedia({ dataUrl: c.dataUrl, sizeBytes: c.sizeBytes });
-                        pushToast('Image compressed', `${(c.sizeBytes / 1024).toFixed(0)} KB ready to save.`);
+                        const blob = dataUrlToBlob(c.dataUrl);
+                        const res = await uploadMediaWithFallback(
+                          workspace.profile.id,
+                          'motivation',
+                          blob,
+                          c.mimeType,
+                          setUploadProgress
+                        );
+                        setVaultMedia({ dataUrl: res.previewUrl, storagePath: res.storagePath, sizeBytes: res.sizeBytes });
+                        pushToast('Image compressed & ready', `${(res.sizeBytes / 1024).toFixed(0)} KB stored privately.`);
                       } catch (err) {
-                        pushToast('Upload error', err instanceof Error ? err.message : 'Invalid file', 'rose');
+                        setUploadProgress(null);
+                        const msg = err instanceof Error ? err.message : 'Invalid file';
+                        setUploadError(msg);
+                        pushToast('Upload error', msg, 'rose');
                       }
                     }}
                     className="text-xs text-zinc-400"
                   />
+                  {uploadProgress !== null && uploadProgress < 100 && (
+                    <div className="h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+                      <div className="h-full bg-emerald-500 transition-all" style={{ width: `${uploadProgress}%` }} />
+                    </div>
+                  )}
+                  {uploadError && <p className="text-xs text-rose-400">{uploadError}</p>}
                 </div>
               )}
 
@@ -946,7 +999,13 @@ function MotivationPageInner({
                   if (!f) return;
                   try {
                     const c = await compressImageFile(f);
-                    setVisMedia(c.dataUrl);
+                    const res = await uploadMediaWithFallback(
+                      workspace.profile.id,
+                      'vision',
+                      dataUrlToBlob(c.dataUrl),
+                      c.mimeType
+                    );
+                    setVisMedia({ dataUrl: res.previewUrl, storagePath: res.storagePath });
                   } catch {
                     pushToast('Invalid image', 'Choose a JPEG, PNG or WebP image.', 'rose');
                   }
@@ -973,7 +1032,8 @@ function MotivationPageInner({
                   title: visTitle.trim(),
                   caption: visCaption.trim(),
                   externalUrl: pinCanonical,
-                  mediaDataUrl: visMedia,
+                  mediaDataUrl: visMedia?.dataUrl,
+                  storagePath: visMedia?.storagePath,
                   targetDate: visTargetDate || undefined,
                   milestones: [],
                   progressPercent: 10,
@@ -1124,25 +1184,26 @@ function MotivationPageInner({
               <Button
                 size="sm"
                 onClick={async () => {
-                  if (!futTitle.trim() && !futBody.trim() && !voiceDataUrl) return;
+                  if (!futTitle.trim() && !futBody.trim() && !voiceMedia) return;
                   await addFutureMessage({
                     promptKey: futPrompt,
                     title: futTitle.trim() || 'Letter to Future Me',
                     bodyText: futBody.trim(),
-                    mediaType: voiceDataUrl ? 'voice' : 'letter',
-                    mediaDataUrl: voiceDataUrl,
+                    mediaType: voiceMedia ? 'voice' : 'letter',
+                    mediaDataUrl: voiceMedia?.dataUrl,
+                    storagePath: voiceMedia?.storagePath,
                     revisitAfterDays: futRevisitDays,
                     revisitDate: shiftDateString(todayDate, futRevisitDays),
                   });
                   setFutTitle('');
                   setFutBody('');
-                  setVoiceDataUrl(undefined);
+                  setVoiceMedia(undefined);
                 }}
               >
                 Seal Private Message
               </Button>
             </div>
-            {voiceDataUrl && <audio controls src={voiceDataUrl} className="w-full h-9" />}
+            {voiceMedia && <audio controls src={voiceMedia.dataUrl} className="w-full h-9" />}
           </Card>
 
           <div className="space-y-2.5">

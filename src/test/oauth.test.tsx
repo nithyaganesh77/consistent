@@ -8,12 +8,14 @@ type AuthCallback = (event: string, session: { user: { id: string; email: string
 
 const mockState: {
   callback: AuthCallback | null;
-  signInWithOAuth: ReturnType<typeof vi.fn>;
-  signOut: ReturnType<typeof vi.fn>;
+  signInWithOAuth: ReturnType<typeof vi.fn<(...args: unknown[]) => Promise<{ data: { provider: string; url: string }; error: null }>>>;
+  signOut: ReturnType<typeof vi.fn<() => Promise<{ error: null }>>>;
 } = {
   callback: null,
-  signInWithOAuth: vi.fn().mockResolvedValue({ data: { provider: 'google', url: 'https://accounts.google.com/o/oauth2/v2/auth' }, error: null }),
-  signOut: vi.fn().mockImplementation(async () => {
+  signInWithOAuth: vi
+    .fn<(...args: unknown[]) => Promise<{ data: { provider: string; url: string }; error: null }>>()
+    .mockResolvedValue({ data: { provider: 'google', url: 'https://accounts.google.com/o/oauth2/v2/auth' }, error: null }),
+  signOut: vi.fn<() => Promise<{ error: null }>>().mockImplementation(async () => {
     mockState.callback?.('SIGNED_OUT', null);
     return { error: null };
   }),

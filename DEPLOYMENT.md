@@ -39,11 +39,12 @@ supabase secrets set \
 ## 4. Supabase Configuration & Promotion Gate
 Before promoting DUO from a **Preview Deployment** to real-user **Production**:
 1. Confirm `VITE_SUPABASE_URL` resolves cleanly via `npm run verify:supabase`.
-2. Review and apply the three SQL migrations in exact order inside your DUO Supabase project:
+2. Review and apply all four SQL migrations in exact order inside your DUO Supabase project:
    - `supabase/migrations/0001_initial_schema.sql`
    - `supabase/migrations/0002_rls_and_rpcs.sql`
    - `supabase/migrations/0003_storage_and_cron.sql`
-3. Run `supabase/verify_privacy.sql` to verify RLS is enabled & forced on all 42 tables, `private-user-media` is `public = false`, and Realtime only publishes `duo_public_cards`.
+   - `supabase/migrations/0004_remediation_hardening_and_scheduler.sql`
+3. Run `supabase/verify_privacy.sql` to verify RLS is enabled & forced on all 43 tables, `private-user-media` is `public = false`, and Realtime only publishes `duo_public_cards`.
 4. Deploy Edge Functions (`send-push-notifications`, `export-user-data`, `delete-user-account`, `resolve-pinterest-url`).
 5. In **Supabase Dashboard → Authentication → URL Configuration**, set:
    - **Site URL:** `https://<your-project>.pages.dev`

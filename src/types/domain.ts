@@ -183,6 +183,7 @@ export interface WakeupLog {
   sleepDurationMinutes?: number;
   bedtimeAt?: string;
   photoDataUrl?: string;
+  photoStoragePath?: string;
   xpAwarded: number;
   notes?: string;
 }
@@ -318,6 +319,7 @@ export interface MotivationVaultItem {
   contentText: string;
   externalUrl?: string;
   mediaDataUrl?: string;
+  storagePath?: string;
   categorySlug: string;
   collectionName: string;
   linkedHabitId?: string;
@@ -340,6 +342,7 @@ export interface VisionBoardItem {
   caption: string;
   externalUrl?: string;
   mediaDataUrl?: string;
+  storagePath?: string;
   targetDate?: string;
   milestones: VisionBoardMilestone[];
   progressPercent: number;
@@ -355,6 +358,7 @@ export interface FutureSelfMessage {
   bodyText: string;
   mediaType: 'letter' | 'voice' | 'video_link' | 'photo';
   mediaDataUrl?: string;
+  storagePath?: string;
   externalUrl?: string;
   revisitAfterDays: 7 | 30 | 90 | 180 | 365;
   revisitDate: string; // YYYY-MM-DD
@@ -465,9 +469,10 @@ export interface AppNotification {
 
 export interface OfflineQueueItem {
   id: string;
-  action: 'complete_habit' | 'undo_habit' | 'wakeup_checkin';
+  action: string;
   payload: Record<string, unknown>;
   idempotencyKey: string;
+  retryCount?: number;
   createdAt: string;
 }
 

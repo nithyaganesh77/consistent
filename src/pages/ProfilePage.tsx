@@ -23,7 +23,12 @@ import { CharacterRenderer, CHARACTER_STYLES } from '@/components/character/Char
 import { SHOP_CATALOG } from '@/data/shopCatalog';
 import { computeLevelProgress } from '@/lib/xp';
 import { COMMON_TIMEZONES } from '@/lib/timezone';
-import { getPushSupportStatus, subscribeToWebPush, triggerLocalNotificationPreview } from '@/lib/pushNotifications';
+import {
+  getPushSupportStatus,
+  sendServerTestPush,
+  subscribeToWebPush,
+  triggerLocalNotificationPreview,
+} from '@/lib/pushNotifications';
 import type { CharacterCustomization } from '@/types/domain';
 
 type ProfileSubTab = 'character' | 'shop' | 'duo' | 'settings';
@@ -669,19 +674,22 @@ export function ProfilePage() {
               <Button
                 size="sm"
                 variant="secondary"
-                onClick={() => {
+                onClick={async () => {
                   const msg = 'Just five minutes. Your next mission is waiting.';
-                  triggerLocalNotificationPreview('DUO — Rise Together', msg);
+                  const serverRes = await sendServerTestPush();
+                  if (!serverRes.ok) {
+                    triggerLocalNotificationPreview('DUO — Rise Together', msg);
+                  }
                   void addInAppNotification({
                     category: 'habit_reminders',
                     title: 'Test Reminder',
-                    body: msg,
+                    body: serverRes.ok ? serverRes.message : msg,
                     targetTab: 'missions',
                   });
-                  pushToast('Reminder sent', msg);
+                  pushToast(serverRes.ok ? 'Real Web Push Sent!' : 'Local Test Reminder', serverRes.ok ? serverRes.message : msg);
                 }}
               >
-                Send Test Reminder
+                Send Test Notification
               </Button>
             </div>
 

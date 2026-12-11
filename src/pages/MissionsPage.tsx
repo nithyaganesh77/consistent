@@ -30,6 +30,7 @@ import { CHALLENGE_PRESETS } from '@/data/challengeTemplates';
 import { CharacterRenderer } from '@/components/character/CharacterRenderer';
 import { ambientAudio } from '@/lib/ambientAudio';
 import { compressImageFile } from '@/lib/imageCompress';
+import { dataUrlToBlob, uploadMediaWithFallback } from '@/lib/storage';
 import { shiftDateString, timeToMinutes } from '@/lib/timezone';
 import type { HabitDifficulty, HabitFrequency, HabitType, RoutineSlot } from '@/types/domain';
 
@@ -92,7 +93,7 @@ function MissionsPageInner({
   // Wake-up form state
   const [selfWakeTime, setSelfWakeTime] = useState('');
   const [sleepHours, setSleepHours] = useState('7.5');
-  const [morningPhoto, setMorningPhoto] = useState<string | undefined>(undefined);
+  const [morningPhoto, setMorningPhoto] = useState<{ dataUrl: string; storagePath?: string } | undefined>(undefined);
   const [showAlarmGuide, setShowAlarmGuide] = useState(false);
 
   // Focus timer state (timestamp-based for background accuracy)
@@ -641,8 +642,14 @@ function MissionsPageInner({
                         if (!file) return;
                         try {
                           const res = await compressImageFile(file);
-                          setMorningPhoto(res.dataUrl);
-                          pushToast('Photo ready', 'Compressed for private morning log.');
+                          const uploaded = await uploadMediaWithFallback(
+                            workspace.profile.id,
+                            'wakeup',
+                            dataUrlToBlob(res.dataUrl),
+                            res.mimeType
+                          );
+                          setMorningPhoto({ dataUrl: uploaded.previewUrl, storagePath: uploaded.storagePath });
+                          pushToast('Photo ready', 'Compressed & stored privately for morning log.');
                         } catch (err) {
                           pushToast('Upload error', err instanceof Error ? err.message : 'Invalid image', 'rose');
                         }
@@ -658,7 +665,8 @@ function MissionsPageInner({
                     void recordWakeupCheckin({
                       selfReportedWakeTime: selfWakeTime || undefined,
                       sleepDurationMinutes: Math.round((Number(sleepHours) || 7.5) * 60),
-                      photoDataUrl: morningPhoto,
+                      photoDataUrl: morningPhoto?.dataUrl,
+                      photoStoragePath: morningPhoto?.storagePath,
                     })
                   }
                 >

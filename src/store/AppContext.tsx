@@ -29,10 +29,8 @@ import type {
 } from '@/types/domain';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import {
-  clearOfflineQueueItem,
   createLocalDuoRoom,
   deleteLocalAccount,
-  enqueueOfflineAction,
   getLocalDuoRoomForUser,
   getOfflineQueue,
   hashSecret,
@@ -45,6 +43,11 @@ import {
   saveLocalAccount,
   saveUserWorkspace,
 } from '@/lib/offlineDb';
+import {
+  flushOfflineMutationQueue,
+  hydrateWorkspaceFromSupabase,
+  syncOrQueueCloudMutation,
+} from '@/lib/cloudSync';
 import { DEFAULT_TIMEZONE, getLocalDateString, getLocalTimeParts, timeToMinutes } from '@/lib/timezone';
 import { COIN_REWARDS, computeLevelProgress, XP_REWARDS } from '@/lib/xp';
 import { computeDaySummary, computeStreaksAndComeback } from '@/lib/streaks';
@@ -222,6 +225,7 @@ interface AppContextValue {
     sleepDurationMinutes?: number;
     bedtimeAt?: string;
     photoDataUrl?: string;
+    photoStoragePath?: string;
     notes?: string;
   }) => Promise<WakeupLog>;
 
@@ -330,36 +334,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     root.setAttribute('data-shop-theme', workspace?.settings.activeShopTheme ?? 'obsidian-emerald');
   }, [workspace?.settings.theme, workspace?.settings.reducedMotion, workspace?.settings.activeShopTheme]);
 
+  const queueCloud = useCallback(
+    async (action: string, payload: Record<string, unknown>, idempotencyKey: string) => {
+      if (!supabase) return;
+      const res = await syncOrQueueCloudMutation(action, payload, idempotencyKey, isOnline);
+      setPendingSyncCount(res.pendingCount);
+    },
+    [isOnline]
+  );
+
   // Listen to browser online/offline + SW navigation messages
   useEffect(() => {
     const onOnline = async () => {
       setIsOnline(true);
-      const q = await getOfflineQueue();
-      setPendingSyncCount(q.length);
-      if (q.length > 0 && supabase) {
-        for (const item of q) {
-          try {
-            if (item.action === 'complete_habit') {
-              await supabase.rpc('complete_habit_tx', {
-                p_habit_id: item.payload.habitId,
-                p_log_date: item.payload.logDate,
-                p_status: item.payload.status,
-                p_actual_value: item.payload.actualValue ?? 1,
-              });
-            } else if (item.action === 'undo_habit') {
-              await supabase.rpc('undo_habit_tx', {
-                p_habit_id: item.payload.habitId,
-                p_log_date: item.payload.logDate,
-              });
-            }
-            await clearOfflineQueueItem(item.id);
-          } catch {
-            // keep queued for next sync attempt
-          }
+      if (supabase) {
+        const { flushed, remaining } = await flushOfflineMutationQueue();
+        setPendingSyncCount(remaining);
+        if (flushed > 0 && remaining === 0) {
+          pushToast('Synced offline progress', `${flushed} queued change(s) saved to cloud.`);
         }
-        const rem = await getOfflineQueue();
-        setPendingSyncCount(rem.length);
-        if (rem.length === 0) pushToast('Synced offline progress', 'All queued habit logs saved safely.');
       }
     };
     const onOffline = () => setIsOnline(false);
@@ -430,15 +423,36 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     async function hydrateSupabaseUser(u: { id: string; email?: string; user_metadata?: Record<string, unknown> }) {
       if (!mounted) return;
       setUserId(u.id);
-      let ws = await loadUserWorkspace(u.id);
-      if (!ws) {
-        const metaName =
-          (typeof u.user_metadata?.full_name === 'string' && u.user_metadata.full_name) ||
-          (typeof u.user_metadata?.name === 'string' && u.user_metadata.name) ||
-          (u.email ? u.email.split('@')[0] : 'Warrior');
-        ws = createInitialWorkspace(u.id, u.email || '', metaName);
-        await saveUserWorkspace(u.id, ws);
+      const metaName =
+        (typeof u.user_metadata?.full_name === 'string' && u.user_metadata.full_name) ||
+        (typeof u.user_metadata?.name === 'string' && u.user_metadata.name) ||
+        (u.email ? u.email.split('@')[0] : 'Warrior');
+
+      // 1. Flush any pending local offline queue items first so unsynced changes aren't lost
+      if (navigator.onLine) {
+        const { remaining } = await flushOfflineMutationQueue().catch(() => ({ flushed: 0, remaining: 0 }));
+        if (mounted) setPendingSyncCount(remaining);
       }
+
+      // 2. Authoritative cloud hydration from Supabase PostgreSQL + signed Storage URLs
+      let ws: UserWorkspaceData | null = null;
+      if (navigator.onLine) {
+        try {
+          ws = await hydrateWorkspaceFromSupabase(u.id, u.email || '', metaName);
+        } catch {
+          // Fall back to cached IndexedDB snapshot ONLY when cloud fetch fails transiently
+        }
+      }
+
+      // 3. Fallback to IndexedDB cache if offline or fresh profile before first cloud sync
+      if (!ws) {
+        ws = await loadUserWorkspace(u.id);
+      }
+      if (!ws) {
+        ws = createInitialWorkspace(u.id, u.email || '', metaName);
+      }
+
+      await saveUserWorkspace(u.id, ws);
       if (!mounted) return;
       setWorkspace(ws);
       await refreshDuoRoomForUser(u.id);
@@ -817,22 +831,65 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // ---------------- PROFILE / SETTINGS / ONBOARDING ----------------
   const updateProfile = useCallback(
     async (patch: Partial<UserProfile>) => {
-      await commitWorkspace((prev) => ({
-        ...prev,
-        profile: { ...prev.profile, ...patch },
-      }));
+      let merged: UserProfile | null = null;
+      await commitWorkspace((prev) => {
+        merged = { ...prev.profile, ...patch };
+        return { ...prev, profile: merged };
+      });
+      if (merged) {
+        const p = merged as UserProfile;
+        await queueCloud(
+          'upsert_profile',
+          {
+            id: p.id,
+            display_name: p.displayName,
+            timezone: p.timezone,
+            discipline_why: p.disciplineWhy,
+            biggest_goal: p.biggestGoal,
+            struggle_habits: p.struggleHabits,
+            current_wake_time: p.currentWakeTime,
+            target_wake_time: p.targetWakeTime,
+            distractions: p.distractions,
+            dream_life: p.dreamLife,
+            poster_interests: p.posterInterests,
+            onboarding_completed: p.onboardingCompleted,
+            easy_mode_active: p.easyModeActive,
+          },
+          `profile:${p.id}:${Date.now()}`
+        );
+      }
     },
-    [commitWorkspace]
+    [commitWorkspace, queueCloud]
   );
 
   const updateSettings = useCallback(
     async (patch: Partial<UserSettings>) => {
-      await commitWorkspace((prev) => ({
-        ...prev,
-        settings: { ...prev.settings, ...patch },
-      }));
+      let merged: UserSettings | null = null;
+      let uid = userId;
+      await commitWorkspace((prev) => {
+        uid = prev.profile.id;
+        merged = { ...prev.settings, ...patch };
+        return { ...prev, settings: merged };
+      });
+      if (merged && uid) {
+        const s = merged as UserSettings;
+        await queueCloud(
+          'upsert_settings',
+          {
+            user_id: uid,
+            theme: s.theme,
+            reduced_motion: s.reducedMotion,
+            disable_external_embeds: s.disableExternalEmbeds,
+            storage_budget_mb: s.storageBudgetMb,
+            grace_period_minutes: s.gracePeriodMinutes,
+            bedtime_target: s.bedtimeTarget,
+            active_shop_theme: s.activeShopTheme,
+          },
+          `settings:${uid}:${Date.now()}`
+        );
+      }
     },
-    [commitWorkspace]
+    [commitWorkspace, userId, queueCloud]
   );
 
   const updateSharingPreferences = useCallback(
@@ -855,18 +912,38 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const updateNotificationPrefs = useCallback(
     async (patch: Partial<NotificationPreferences>) => {
-      await commitWorkspace((prev) => ({
-        ...prev,
-        notificationPrefs: {
+      let merged: NotificationPreferences | null = null;
+      let uid = userId;
+      await commitWorkspace((prev) => {
+        uid = prev.profile.id;
+        merged = {
           ...prev.notificationPrefs,
           ...patch,
           categories: patch.categories
             ? { ...prev.notificationPrefs.categories, ...patch.categories }
             : prev.notificationPrefs.categories,
-        },
-      }));
+        };
+        return { ...prev, notificationPrefs: merged };
+      });
+      if (merged && uid) {
+        const np = merged as NotificationPreferences;
+        await queueCloud(
+          'upsert_notification_prefs',
+          {
+            user_id: uid,
+            enabled: np.enabled,
+            morning_motivation_time: np.morningMotivationTime,
+            evening_reflection_time: np.eveningReflectionTime,
+            bedtime_reminder_time: np.bedtimeReminderTime,
+            quiet_hours_start: np.quietHoursStart,
+            quiet_hours_end: np.quietHoursEnd,
+            categories: np.categories,
+          },
+          `notif_prefs:${uid}:${Date.now()}`
+        );
+      }
     },
-    [commitWorkspace]
+    [commitWorkspace, userId, queueCloud]
   );
 
   const completeOnboarding = useCallback(
@@ -879,6 +956,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const nowIso = new Date().toISOString();
       const tz = payload.profilePatch.timezone || DEFAULT_TIMEZONE;
       const startDate = getLocalDateString(new Date(), tz);
+      let finalProfile: UserProfile | null = null;
+      let finalChar: UserWorkspaceData['character'] | null = null;
+      let createdHabitsRef: Habit[] = [];
 
       await commitWorkspace((prev) => {
         const createdHabits: Habit[] = payload.initialHabits.map((h, idx) => ({
@@ -899,24 +979,67 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ],
         }));
 
+        finalProfile = {
+          ...prev.profile,
+          ...payload.profilePatch,
+          onboardingCompleted: true,
+        };
+        finalChar = {
+          ...prev.character,
+          characterName: payload.characterName.trim() || payload.profilePatch.displayName || prev.character.characterName,
+          style: payload.characterStyle,
+        };
+        createdHabitsRef = prev.habits.length > 0 ? [] : createdHabits;
+
         return {
           ...prev,
-          profile: {
-            ...prev.profile,
-            ...payload.profilePatch,
-            onboardingCompleted: true,
-          },
-          character: {
-            ...prev.character,
-            characterName: payload.characterName.trim() || payload.profilePatch.displayName || prev.character.characterName,
-            style: payload.characterStyle,
-          },
+          profile: finalProfile,
+          character: finalChar,
           habits: prev.habits.length > 0 ? prev.habits : createdHabits,
         };
       });
+
+      if (finalProfile) {
+        const p = finalProfile as UserProfile;
+        await queueCloud(
+          'upsert_profile',
+          {
+            id: p.id,
+            display_name: p.displayName,
+            timezone: p.timezone,
+            discipline_why: p.disciplineWhy,
+            biggest_goal: p.biggestGoal,
+            struggle_habits: p.struggleHabits,
+            current_wake_time: p.currentWakeTime,
+            target_wake_time: p.targetWakeTime,
+            distractions: p.distractions,
+            dream_life: p.dreamLife,
+            poster_interests: p.posterInterests,
+            onboarding_completed: true,
+            easy_mode_active: p.easyModeActive,
+          },
+          `onboard:profile:${p.id}`
+        );
+      }
+      if (finalChar) {
+        const c = finalChar as UserWorkspaceData['character'];
+        await queueCloud(
+          'upsert_character',
+          {
+            user_id: c.userId,
+            character_name: c.characterName,
+            style: c.style,
+            customization: c.customization,
+          },
+          `onboard:char:${c.userId}`
+        );
+      }
+      for (const h of createdHabitsRef) {
+        await queueCloud('upsert_habit', { habit: h }, `onboard:habit:${h.id}`);
+      }
       pushToast('Your DUO Journey Begins!', 'Focus on your top 3 missions today.');
     },
-    [commitWorkspace, pushToast]
+    [commitWorkspace, queueCloud, pushToast]
   );
 
   // ---------------- DUO ROOMS ----------------
@@ -975,6 +1098,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const regenerateInviteCode = useCallback(async () => {
     if (!userId) throw new Error('Not signed in');
+    if (supabase) {
+      const { data, error } = await supabase.rpc('regenerate_duo_invite_code_tx');
+      if (error) throw new Error(error.message);
+      const row = Array.isArray(data) ? data[0] : data;
+      const res = { code: String(row.invite_code), expiresAt: String(row.expires_at) };
+      setDuoRoom((prev) => (prev ? { ...prev, inviteCode: res.code, inviteExpiresAt: res.expiresAt } : prev));
+      return res;
+    }
     const res = await regenerateLocalInviteCode(userId);
     await refreshDuoRoomForUser(userId);
     return res;
@@ -988,6 +1119,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const addHabit = useCallback(
     async (habit: Omit<Habit, 'id' | 'userId' | 'createdAt' | 'scheduleVersions' | 'sortOrder'>) => {
       const nowIso = new Date().toISOString();
+      let createdRef: Habit | null = null;
       await commitWorkspace((prev) => {
         const dateStr = getLocalDateString(new Date(), prev.profile.timezone || DEFAULT_TIMEZONE);
         const created: Habit = {
@@ -1007,15 +1139,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             },
           ],
         };
+        createdRef = created;
         return { ...prev, habits: [...prev.habits, created] };
       });
+      if (createdRef) {
+        const h = createdRef as Habit;
+        await queueCloud('upsert_habit', { habit: h }, `habit:upsert:${h.id}`);
+      }
       pushToast('Habit added', `"${habit.name}" is ready for today.`);
     },
-    [commitWorkspace, pushToast]
+    [commitWorkspace, queueCloud, pushToast]
   );
 
   const updateHabit = useCallback(
     async (habitId: string, patch: Partial<Habit>) => {
+      let updatedRef: Habit | null = null;
       await commitWorkspace((prev) => {
         const dateStr = getLocalDateString(new Date(), prev.profile.timezone || DEFAULT_TIMEZONE);
         return {
@@ -1041,23 +1179,36 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 targetTime: patch.targetTime ?? h.targetTime,
               });
             }
-            return { ...h, ...patch, scheduleVersions: nextVersions };
+            updatedRef = { ...h, ...patch, scheduleVersions: nextVersions };
+            return updatedRef;
           }),
         };
       });
+      if (updatedRef) {
+        const h = updatedRef as Habit;
+        await queueCloud('upsert_habit', { habit: h }, `habit:update:${h.id}:${Date.now()}`);
+      }
     },
-    [commitWorkspace]
+    [commitWorkspace, queueCloud]
   );
 
   const archiveHabit = useCallback(
     async (habitId: string) => {
+      let archivedRef: Habit | null = null;
       await commitWorkspace((prev) => ({
         ...prev,
-        habits: prev.habits.map((h) => (h.id === habitId ? { ...h, archivedAt: new Date().toISOString() } : h)),
+        habits: prev.habits.map((h) => {
+          if (h.id !== habitId) return h;
+          archivedRef = { ...h, archivedAt: new Date().toISOString() };
+          return archivedRef;
+        }),
       }));
+      if (archivedRef) {
+        await queueCloud('upsert_habit', { habit: archivedRef }, `habit:archive:${habitId}`);
+      }
       pushToast('Habit archived', 'Historical logs remain intact in your analytics.', 'purple');
     },
-    [commitWorkspace, pushToast]
+    [commitWorkspace, queueCloud, pushToast]
   );
 
   const deleteHabit = useCallback(
@@ -1067,22 +1218,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         habits: prev.habits.filter((h) => h.id !== habitId),
         habitLogs: prev.habitLogs.filter((l) => l.habitId !== habitId),
       }));
+      await queueCloud('delete_habit', { habitId }, `habit:delete:${habitId}`);
       pushToast('Habit deleted', 'The habit was removed from your list.', 'rose');
     },
-    [commitWorkspace, pushToast]
+    [commitWorkspace, queueCloud, pushToast]
   );
 
   const reorderHabits = useCallback(
     async (orderedIds: string[]) => {
-      await commitWorkspace((prev) => ({
-        ...prev,
-        habits: prev.habits.map((h) => {
+      let reordered: Habit[] = [];
+      await commitWorkspace((prev) => {
+        reordered = prev.habits.map((h) => {
           const idx = orderedIds.indexOf(h.id);
           return idx >= 0 ? { ...h, sortOrder: idx } : h;
-        }),
-      }));
+        });
+        return { ...prev, habits: reordered };
+      });
+      for (const h of reordered) {
+        if (orderedIds.includes(h.id)) {
+          await queueCloud('upsert_habit', { habit: h }, `habit:order:${h.id}:${h.sortOrder}`);
+        }
+      }
     },
-    [commitWorkspace]
+    [commitWorkspace, queueCloud]
   );
 
   const completeHabit = useCallback(
@@ -1265,36 +1423,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         );
       }
 
-      // Queue offline sync if Supabase is enabled
-      if (supabase) {
-        if (isOnline) {
-          try {
-            const { error } = await supabase.rpc('complete_habit_tx', {
-              p_habit_id: habitId,
-              p_log_date: targetDate,
-              p_status: status,
-              p_actual_value: actualValue,
-            });
-            if (error) throw error;
-          } catch {
-            await enqueueOfflineAction({
-              action: 'complete_habit',
-              payload: { habitId, logDate: targetDate, status, actualValue },
-              idempotencyKey: `habit:${habitId}:${targetDate}:${status}`,
-            });
-            setPendingSyncCount((await getOfflineQueue()).length);
-          }
-        } else {
-          await enqueueOfflineAction({
-            action: 'complete_habit',
-            payload: { habitId, logDate: targetDate, status, actualValue },
-            idempotencyKey: `habit:${habitId}:${targetDate}:${status}`,
-          });
-          setPendingSyncCount((await getOfflineQueue()).length);
-        }
+      // Sync completion (and comeback log if triggered) via authoritative server RPC / offline queue
+      await queueCloud(
+        'complete_habit',
+        { habitId, logDate: targetDate, status, actualValue },
+        `habit:${habitId}:${targetDate}:${status}`
+      );
+      if (triggeredComeback && statsBefore.lastMissedDate) {
+        await queueCloud(
+          'upsert_comeback_log',
+          {
+            user_id: workspace.profile.id,
+            missed_date: statsBefore.lastMissedDate,
+            comeback_date: targetDate,
+            recovery_days: statsBefore.missedConsecutiveDays,
+            comeback_habit_id: habitId,
+            xp_awarded: XP_REWARDS.COMEBACK,
+          },
+          `comeback:${targetDate}`
+        );
       }
     },
-    [workspace, todayDate, commitWorkspace, triggerCharacterAnim, pushToast, isOnline]
+    [workspace, todayDate, commitWorkspace, triggerCharacterAnim, pushToast, queueCloud]
   );
 
   const undoHabit = useCallback(
@@ -1319,15 +1469,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }));
 
       pushToast('Completion undone', 'XP and coins were cleanly adjusted.', 'amber');
-      if (supabase && isOnline) {
-        try {
-          await supabase.rpc('undo_habit_tx', { p_habit_id: habitId, p_log_date: targetDate });
-        } catch {
-          // ignore network failure
-        }
-      }
+      await queueCloud('undo_habit', { habitId, logDate: targetDate }, `undo:${habitId}:${targetDate}`);
     },
-    [todayDate, commitWorkspace, pushToast, isOnline]
+    [todayDate, commitWorkspace, pushToast, queueCloud]
   );
 
   const recordWakeupCheckin = useCallback(
@@ -1336,6 +1480,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       sleepDurationMinutes?: number;
       bedtimeAt?: string;
       photoDataUrl?: string;
+      photoStoragePath?: string;
       notes?: string;
     }) => {
       if (!workspace) throw new Error('Not signed in');
@@ -1367,6 +1512,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         sleepDurationMinutes: payload.sleepDurationMinutes,
         bedtimeAt: payload.bedtimeAt,
         photoDataUrl: payload.photoDataUrl,
+        photoStoragePath: payload.photoStoragePath,
         xpAwarded,
         notes: payload.notes,
       };
@@ -1412,6 +1558,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return { ...prev, wakeupLogs: nextWakeups, xpTransactions: nextXp, coinTransactions: nextCoins };
       }, true);
 
+      await queueCloud(
+        'wakeup_checkin',
+        {
+          userId: workspace.profile.id,
+          wakeDate,
+          targetWakeTime: targetWake,
+          selfReportedWakeTime: payload.selfReportedWakeTime ?? null,
+          onTime,
+          withinGrace,
+          sleepDurationMinutes: payload.sleepDurationMinutes ?? null,
+          photoStoragePath: payload.photoStoragePath ?? null,
+          notes: payload.notes ?? '',
+        },
+        `wakeup:${wakeDate}`
+      );
+
       triggerCharacterAnim('waking_up', 2600);
       pushToast(
         onTime || withinGrace ? 'On-Time Morning Warrior!' : 'Morning Logged — Win the Rest of Today!',
@@ -1422,15 +1584,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       );
       return log;
     },
-    [workspace, commitWorkspace, triggerCharacterAnim, pushToast]
+    [workspace, commitWorkspace, triggerCharacterAnim, pushToast, queueCloud]
   );
 
   // ---------------- CHARACTER & SHOP ----------------
   const updateCharacter = useCallback(
     async (patch: { characterName?: string; style?: CharacterStyle; customization?: Partial<CharacterCustomization> }) => {
-      await commitWorkspace((prev) => ({
-        ...prev,
-        character: {
+      let updatedChar: UserWorkspaceData['character'] | null = null;
+      await commitWorkspace((prev) => {
+        updatedChar = {
           ...prev.character,
           characterName: patch.characterName ?? prev.character.characterName,
           style: patch.style ?? prev.character.style,
@@ -1438,10 +1600,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             ...prev.character.customization,
             ...(patch.customization ?? {}),
           },
-        },
-      }));
+        };
+        return { ...prev, character: updatedChar };
+      });
+      if (updatedChar) {
+        const c = updatedChar as UserWorkspaceData['character'];
+        await queueCloud(
+          'upsert_character',
+          {
+            user_id: c.userId,
+            character_name: c.characterName,
+            style: c.style,
+            customization: c.customization,
+          },
+          `char:${c.userId}:${Date.now()}`
+        );
+      }
     },
-    [commitWorkspace]
+    [commitWorkspace, queueCloud]
   );
 
   const purchaseShopItem = useCallback(
@@ -1475,11 +1651,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ],
       }));
 
+      await queueCloud(
+        'purchase_shop_item',
+        { itemId: item.id, category: item.category, costCoins: item.costCoins },
+        `shop:${item.id}`
+      );
+
       triggerCharacterAnim('celebrating', 2400);
       pushToast('Item Unlocked!', `${item.name} added to your arsenal.`, 'purple');
       return { ok: true, message: `Unlocked ${item.name}!` };
     },
-    [workspace, commitWorkspace, triggerCharacterAnim, pushToast]
+    [workspace, commitWorkspace, triggerCharacterAnim, pushToast, queueCloud]
   );
 
   const equipShopItem = useCallback(
@@ -1501,13 +1683,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const addPersonalReward = useCallback(
     async (reward: Omit<PersonalReward, 'id' | 'redeemedCount'>) => {
+      const rid = generateId('rew');
       await commitWorkspace((prev) => ({
         ...prev,
-        personalRewards: [...prev.personalRewards, { ...reward, id: generateId('rew'), redeemedCount: 0 }],
+        personalRewards: [...prev.personalRewards, { ...reward, id: rid, redeemedCount: 0 }],
       }));
+      if (userId) {
+        await queueCloud(
+          'upsert_personal_reward',
+          {
+            id: rid,
+            user_id: userId,
+            title: reward.title,
+            description: reward.description,
+            cost_coins: reward.costCoins,
+            milestone_description: reward.milestoneDescription,
+            redeemed_count: 0,
+          },
+          `prew:${rid}`
+        );
+      }
       pushToast('Real-life reward saved', `"${reward.title}" added.`);
     },
-    [commitWorkspace, pushToast]
+    [commitWorkspace, userId, queueCloud, pushToast]
   );
 
   const redeemPersonalReward = useCallback(
@@ -1539,10 +1737,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           },
         ],
       }));
+      await queueCloud(
+        'upsert_personal_reward',
+        {
+          id: reward.id,
+          user_id: workspace.profile.id,
+          title: reward.title,
+          description: reward.description,
+          cost_coins: reward.costCoins,
+          milestone_description: reward.milestoneDescription,
+          redeemed_count: reward.redeemedCount + 1,
+          last_redeemed_at: nowIso,
+        },
+        `prew:redeem:${reward.id}:${nowIso}`
+      );
       pushToast('Reward Claimed!', `Enjoy your earned reward: ${reward.title}`, 'amber');
       return { ok: true, message: 'Reward redeemed!' };
     },
-    [workspace, commitWorkspace, pushToast]
+    [workspace, commitWorkspace, queueCloud, pushToast]
   );
 
   const deletePersonalReward = useCallback(
@@ -1551,26 +1763,45 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ...prev,
         personalRewards: prev.personalRewards.filter((r) => r.id !== rewardId),
       }));
+      await queueCloud('delete_personal_reward', { id: rewardId }, `prew:del:${rewardId}`);
     },
-    [commitWorkspace]
+    [commitWorkspace, queueCloud]
   );
 
   // ---------------- PINTEREST & MOTIVATION ----------------
   const addPinterestPin = useCallback(
     async (pin: Omit<PinterestPinItem, 'id' | 'createdAt' | 'isAvailable'>) => {
+      const pid = generateId('pin');
       await commitWorkspace((prev) => {
         if (prev.pinterestPins.some((p) => p.pinUrl === pin.pinUrl)) return prev;
         return {
           ...prev,
           pinterestPins: [
-            { ...pin, id: generateId('pin'), isAvailable: true, createdAt: new Date().toISOString() },
+            { ...pin, id: pid, isAvailable: true, createdAt: new Date().toISOString() },
             ...prev.pinterestPins,
           ],
         };
       });
+      if (userId) {
+        await queueCloud(
+          'upsert_pin',
+          {
+            id: pid,
+            user_id: userId,
+            pin_url: pin.pinUrl,
+            pin_id: pin.pinId,
+            title: pin.title,
+            category_slug: pin.categorySlug,
+            collection_name: pin.collectionName,
+            linked_habit_id: pin.linkedHabitId ?? null,
+            is_available: true,
+          },
+          `pin:${pin.pinUrl}`
+        );
+      }
       pushToast('Pinterest Poster Added', 'Your verified Pin is now part of your daily rotation.');
     },
-    [commitWorkspace, pushToast]
+    [commitWorkspace, userId, queueCloud, pushToast]
   );
 
   const removePinterestPin = useCallback(
@@ -1579,8 +1810,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ...prev,
         pinterestPins: prev.pinterestPins.filter((p) => p.id !== pinId),
       }));
+      await queueCloud('delete_pin', { id: pinId }, `pin:del:${pinId}`);
     },
-    [commitWorkspace]
+    [commitWorkspace, queueCloud]
   );
 
   const markPinUnavailable = useCallback(
@@ -1595,16 +1827,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const addPinterestBoard = useCallback(
     async (board: Omit<PinterestBoardItem, 'id' | 'createdAt'>) => {
+      const bid = generateId('brd');
       await commitWorkspace((prev) => {
         if (prev.pinterestBoards.some((b) => b.boardUrl === board.boardUrl)) return prev;
         return {
           ...prev,
-          pinterestBoards: [{ ...board, id: generateId('brd'), createdAt: new Date().toISOString() }, ...prev.pinterestBoards],
+          pinterestBoards: [{ ...board, id: bid, createdAt: new Date().toISOString() }, ...prev.pinterestBoards],
         };
       });
+      if (userId) {
+        await queueCloud(
+          'upsert_board',
+          {
+            id: bid,
+            user_id: userId,
+            board_url: board.boardUrl,
+            title: board.title,
+            category_slug: board.categorySlug,
+          },
+          `board:${board.boardUrl}`
+        );
+      }
       pushToast('Pinterest Board Embedded', `"${board.title}" added to your gallery.`);
     },
-    [commitWorkspace, pushToast]
+    [commitWorkspace, userId, queueCloud, pushToast]
   );
 
   const removePinterestBoard = useCallback(
@@ -1613,15 +1859,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ...prev,
         pinterestBoards: prev.pinterestBoards.filter((b) => b.id !== boardId),
       }));
+      await queueCloud('delete_board', { id: boardId }, `board:del:${boardId}`);
     },
-    [commitWorkspace]
+    [commitWorkspace, queueCloud]
   );
 
   const toggleFavoritePoster = useCallback(
     async (posterType: 'pin' | 'board' | 'offline_card', refId: string) => {
       const key = `${posterType}:${refId}`;
+      let removed = false;
       await commitWorkspace((prev) => {
         const exists = prev.favoritePosters.includes(key);
+        removed = exists;
         return {
           ...prev,
           favoritePosters: exists
@@ -1629,18 +1878,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             : [...prev.favoritePosters, key],
         };
       });
+      if (userId && posterType !== 'board') {
+        await queueCloud(
+          'toggle_favorite_poster',
+          { userId, posterType, posterRefId: refId, remove: removed },
+          `fav:${key}:${removed}`
+        );
+      }
     },
-    [commitWorkspace]
+    [commitWorkspace, userId, queueCloud]
   );
 
   const recordPosterDisplay = useCallback(
     async (posterType: 'pin' | 'offline_card', refId: string, categorySlug: string, contextReason: string) => {
+      let insertedDate = '';
       await commitWorkspace((prev) => {
         const dateStr = getLocalDateString(new Date(), prev.profile.timezone || DEFAULT_TIMEZONE);
         const alreadyToday = prev.posterHistory.some(
           (h) => h.posterType === posterType && h.posterRefId === refId && h.displayedOn === dateStr
         );
         if (alreadyToday) return prev;
+        insertedDate = dateStr;
         return {
           ...prev,
           posterHistory: [
@@ -1656,135 +1914,339 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ],
         };
       });
+      if (insertedDate && userId) {
+        await queueCloud(
+          'insert_poster_history',
+          {
+            user_id: userId,
+            poster_type: posterType,
+            poster_ref_id: refId,
+            category_slug: categorySlug,
+            context_reason: contextReason,
+            displayed_on: insertedDate,
+          },
+          `hist:${posterType}:${refId}:${insertedDate}`
+        );
+      }
     },
-    [commitWorkspace]
+    [commitWorkspace, userId, queueCloud]
   );
 
   const addVaultItem = useCallback(
     async (item: Omit<MotivationVaultItem, 'id' | 'createdAt'>) => {
+      const vid = generateId('vault');
       await commitWorkspace((prev) => ({
         ...prev,
-        motivationVault: [{ ...item, id: generateId('vault'), createdAt: new Date().toISOString() }, ...prev.motivationVault],
+        motivationVault: [{ ...item, id: vid, createdAt: new Date().toISOString() }, ...prev.motivationVault],
       }));
+      if (userId) {
+        await queueCloud(
+          'upsert_vault_item',
+          {
+            id: vid,
+            user_id: userId,
+            item_type: item.itemType,
+            title: item.title,
+            content_text: item.contentText,
+            external_url: item.externalUrl ?? null,
+            storage_path: item.storagePath ?? null,
+            category_slug: item.categorySlug,
+            collection_name: item.collectionName,
+            linked_habit_id: item.linkedHabitId ?? null,
+            is_favorite: item.isFavorite,
+            file_size_bytes: item.fileSizeBytes,
+          },
+          `vault:${vid}`
+        );
+      }
       pushToast('Saved to Motivation Vault', `"${item.title}" is securely stored in your private vault.`);
     },
-    [commitWorkspace, pushToast]
+    [commitWorkspace, userId, queueCloud, pushToast]
   );
 
   const toggleVaultFavorite = useCallback(
     async (id: string) => {
+      let nextItem: MotivationVaultItem | null = null;
       await commitWorkspace((prev) => ({
         ...prev,
-        motivationVault: prev.motivationVault.map((v) => (v.id === id ? { ...v, isFavorite: !v.isFavorite } : v)),
+        motivationVault: prev.motivationVault.map((v) => {
+          if (v.id !== id) return v;
+          nextItem = { ...v, isFavorite: !v.isFavorite };
+          return nextItem;
+        }),
       }));
+      if (nextItem && userId) {
+        const it = nextItem as MotivationVaultItem;
+        await queueCloud(
+          'upsert_vault_item',
+          {
+            id: it.id,
+            user_id: userId,
+            item_type: it.itemType,
+            title: it.title,
+            content_text: it.contentText,
+            external_url: it.externalUrl ?? null,
+            storage_path: it.storagePath ?? null,
+            category_slug: it.categorySlug,
+            collection_name: it.collectionName,
+            is_favorite: it.isFavorite,
+            file_size_bytes: it.fileSizeBytes,
+          },
+          `vault:fav:${it.id}:${it.isFavorite}`
+        );
+      }
     },
-    [commitWorkspace]
+    [commitWorkspace, userId, queueCloud]
   );
 
   const removeVaultItem = useCallback(
     async (id: string) => {
+      const target = workspace?.motivationVault.find((v) => v.id === id);
       await commitWorkspace((prev) => ({
         ...prev,
         motivationVault: prev.motivationVault.filter((v) => v.id !== id),
       }));
+      await queueCloud('delete_vault_item', { id, storagePath: target?.storagePath }, `vault:del:${id}`);
     },
-    [commitWorkspace]
+    [workspace?.motivationVault, commitWorkspace, queueCloud]
   );
 
   // ---------------- PERSONAL GROWTH ----------------
   const addVisionItem = useCallback(
     async (item: Omit<VisionBoardItem, 'id' | 'createdAt' | 'sortOrder'>) => {
-      await commitWorkspace((prev) => ({
-        ...prev,
-        visionBoardItems: [
-          ...prev.visionBoardItems,
-          { ...item, id: generateId('vis'), sortOrder: prev.visionBoardItems.length, createdAt: new Date().toISOString() },
-        ],
-      }));
+      const vid = generateId('vis');
+      let order = 0;
+      await commitWorkspace((prev) => {
+        order = prev.visionBoardItems.length;
+        return {
+          ...prev,
+          visionBoardItems: [
+            ...prev.visionBoardItems,
+            { ...item, id: vid, sortOrder: order, createdAt: new Date().toISOString() },
+          ],
+        };
+      });
+      if (userId) {
+        await queueCloud(
+          'upsert_vision_item',
+          {
+            id: vid,
+            user_id: userId,
+            category: item.category,
+            item_type: item.itemType,
+            title: item.title,
+            caption: item.caption,
+            external_url: item.externalUrl ?? null,
+            storage_path: item.storagePath ?? null,
+            target_date: item.targetDate ?? null,
+            milestones: item.milestones,
+            progress_percent: item.progressPercent,
+            sort_order: order,
+            show_in_morning: item.showInMorning,
+          },
+          `vis:${vid}`
+        );
+      }
       pushToast('Added to Vision Board', `"${item.title}" pinned to your future vision.`);
     },
-    [commitWorkspace, pushToast]
+    [commitWorkspace, userId, queueCloud, pushToast]
   );
 
   const updateVisionItem = useCallback(
     async (id: string, patch: Partial<VisionBoardItem>) => {
+      let updated: VisionBoardItem | null = null;
       await commitWorkspace((prev) => ({
         ...prev,
-        visionBoardItems: prev.visionBoardItems.map((v) => (v.id === id ? { ...v, ...patch } : v)),
+        visionBoardItems: prev.visionBoardItems.map((v) => {
+          if (v.id !== id) return v;
+          updated = { ...v, ...patch };
+          return updated;
+        }),
       }));
+      if (updated && userId) {
+        const it = updated as VisionBoardItem;
+        await queueCloud(
+          'upsert_vision_item',
+          {
+            id: it.id,
+            user_id: userId,
+            category: it.category,
+            item_type: it.itemType,
+            title: it.title,
+            caption: it.caption,
+            external_url: it.externalUrl ?? null,
+            storage_path: it.storagePath ?? null,
+            target_date: it.targetDate ?? null,
+            milestones: it.milestones,
+            progress_percent: it.progressPercent,
+            sort_order: it.sortOrder,
+            show_in_morning: it.showInMorning,
+          },
+          `vis:upd:${it.id}:${Date.now()}`
+        );
+      }
     },
-    [commitWorkspace]
+    [commitWorkspace, userId, queueCloud]
   );
 
   const reorderVisionItems = useCallback(
     async (orderedIds: string[]) => {
-      await commitWorkspace((prev) => ({
-        ...prev,
-        visionBoardItems: prev.visionBoardItems.map((v) => ({
+      let reordered: VisionBoardItem[] = [];
+      await commitWorkspace((prev) => {
+        reordered = prev.visionBoardItems.map((v) => ({
           ...v,
           sortOrder: orderedIds.indexOf(v.id) >= 0 ? orderedIds.indexOf(v.id) : v.sortOrder,
-        })),
-      }));
+        }));
+        return { ...prev, visionBoardItems: reordered };
+      });
+      if (userId) {
+        for (const it of reordered) {
+          await queueCloud(
+            'upsert_vision_item',
+            {
+              id: it.id,
+              user_id: userId,
+              category: it.category,
+              item_type: it.itemType,
+              title: it.title,
+              caption: it.caption,
+              external_url: it.externalUrl ?? null,
+              storage_path: it.storagePath ?? null,
+              target_date: it.targetDate ?? null,
+              milestones: it.milestones,
+              progress_percent: it.progressPercent,
+              sort_order: it.sortOrder,
+              show_in_morning: it.showInMorning,
+            },
+            `vis:ord:${it.id}:${it.sortOrder}`
+          );
+        }
+      }
     },
-    [commitWorkspace]
+    [commitWorkspace, userId, queueCloud]
   );
 
   const removeVisionItem = useCallback(
     async (id: string) => {
+      const target = workspace?.visionBoardItems.find((v) => v.id === id);
       await commitWorkspace((prev) => ({
         ...prev,
         visionBoardItems: prev.visionBoardItems.filter((v) => v.id !== id),
       }));
+      await queueCloud('delete_vision_item', { id, storagePath: target?.storagePath }, `vis:del:${id}`);
     },
-    [commitWorkspace]
+    [workspace?.visionBoardItems, commitWorkspace, queueCloud]
   );
 
   const addFutureMessage = useCallback(
     async (msg: Omit<FutureSelfMessage, 'id' | 'createdAt'>) => {
+      const fid = generateId('fut');
       await commitWorkspace((prev) => ({
         ...prev,
-        futureSelfMessages: [{ ...msg, id: generateId('fut'), createdAt: new Date().toISOString() }, ...prev.futureSelfMessages],
+        futureSelfMessages: [{ ...msg, id: fid, createdAt: new Date().toISOString() }, ...prev.futureSelfMessages],
       }));
+      if (userId) {
+        await queueCloud(
+          'upsert_future_message',
+          {
+            id: fid,
+            user_id: userId,
+            prompt_key: msg.promptKey,
+            title: msg.title,
+            body_text: msg.bodyText,
+            media_type: msg.mediaType,
+            storage_path: msg.storagePath ?? null,
+            external_url: msg.externalUrl ?? null,
+            revisit_after_days: msg.revisitAfterDays,
+            revisit_date: msg.revisitDate,
+          },
+          `fut:${fid}`
+        );
+      }
       pushToast('Message Sealed for Future You', `Scheduled to resurface on ${msg.revisitDate}.`, 'purple');
     },
-    [commitWorkspace, pushToast]
+    [commitWorkspace, userId, queueCloud, pushToast]
   );
 
   const markFutureMessageRevisited = useCallback(
     async (id: string) => {
+      const nowIso = new Date().toISOString();
+      let updated: FutureSelfMessage | null = null;
       await commitWorkspace((prev) => ({
         ...prev,
-        futureSelfMessages: prev.futureSelfMessages.map((m) =>
-          m.id === id ? { ...m, revisitedAt: new Date().toISOString() } : m
-        ),
+        futureSelfMessages: prev.futureSelfMessages.map((m) => {
+          if (m.id !== id) return m;
+          updated = { ...m, revisitedAt: nowIso };
+          return updated;
+        }),
       }));
+      if (updated && userId) {
+        const m = updated as FutureSelfMessage;
+        await queueCloud(
+          'upsert_future_message',
+          {
+            id: m.id,
+            user_id: userId,
+            prompt_key: m.promptKey,
+            title: m.title,
+            body_text: m.bodyText,
+            media_type: m.mediaType,
+            storage_path: m.storagePath ?? null,
+            revisit_after_days: m.revisitAfterDays,
+            revisit_date: m.revisitDate,
+            revisited_at: nowIso,
+          },
+          `fut:rev:${id}`
+        );
+      }
     },
-    [commitWorkspace]
+    [commitWorkspace, userId, queueCloud]
   );
 
   const deleteFutureMessage = useCallback(
     async (id: string) => {
+      const target = workspace?.futureSelfMessages.find((m) => m.id === id);
       await commitWorkspace((prev) => ({
         ...prev,
         futureSelfMessages: prev.futureSelfMessages.filter((m) => m.id !== id),
       }));
+      await queueCloud('delete_future_message', { id, storagePath: target?.storagePath }, `fut:del:${id}`);
     },
-    [commitWorkspace]
+    [workspace?.futureSelfMessages, commitWorkspace, queueCloud]
   );
 
   const saveCommitment = useCallback(
     async (c: Omit<PersonalCommitment, 'id' | 'updatedAt'>) => {
       const nowIso = new Date().toISOString();
+      const cid = generateId('com');
       await commitWorkspace((prev) => ({
         ...prev,
         commitments: [
-          { ...c, id: generateId('com'), updatedAt: nowIso },
+          { ...c, id: cid, updatedAt: nowIso },
           ...prev.commitments.map((old) => ({ ...old, isActive: false })),
         ],
       }));
+      if (userId) {
+        await queueCloud(
+          'upsert_commitment',
+          {
+            id: cid,
+            user_id: userId,
+            statement: c.statement,
+            priority_habits: c.priorityHabits,
+            personal_reasons: c.personalReasons,
+            start_date: c.startDate,
+            duration_days: c.durationDays,
+            completion_reward: c.completionReward,
+            show_in_morning: c.showInMorning,
+            is_active: c.isActive,
+          },
+          `commit:${cid}`
+        );
+      }
       pushToast('Personal Commitment Signed', 'Your promise is saved privately.');
     },
-    [commitWorkspace, pushToast]
+    [commitWorkspace, userId, queueCloud, pushToast]
   );
 
   const recordFocusSession = useCallback(
@@ -1834,28 +2296,67 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return { ...prev, focusSessions: nextSessions, xpTransactions: nextXp, coinTransactions: nextCoins };
       }, true);
 
+      await queueCloud(
+        'record_focus_session',
+        {
+          habitId: session.habitId ?? null,
+          mode: session.mode,
+          plannedMinutes: session.plannedMinutes,
+          actualMinutes: session.actualMinutes,
+          startedAt: session.startedAt,
+          completed: session.completed,
+        },
+        `focus:${sid}`
+      );
+
       if (session.completed) {
         triggerCharacterAnim('celebrating', 2600);
         pushToast('Focus Block Complete!', `Logged ${session.actualMinutes} focused mins (+${xpAwarded} XP).`);
       }
     },
-    [commitWorkspace, triggerCharacterAnim, pushToast]
+    [commitWorkspace, triggerCharacterAnim, pushToast, queueCloud]
   );
 
   const createChallenge = useCallback(
     async (c: Omit<ChallengeItem, 'id' | 'completedDates' | 'status'>) => {
+      const cid = generateId('chl');
       await commitWorkspace((prev) => ({
         ...prev,
-        challenges: [{ ...c, id: generateId('chl'), completedDates: [], status: 'active' }, ...prev.challenges],
+        challenges: [{ ...c, id: cid, completedDates: [], status: 'active' }, ...prev.challenges],
       }));
+      if (userId) {
+        await queueCloud(
+          'upsert_challenge',
+          {
+            id: cid,
+            created_by: userId,
+            duo_room_id: c.sharedWithDuoRoom && duoRoom ? duoRoom.id : null,
+            name: c.name,
+            description: c.description,
+            duration_days: c.durationDays,
+            start_date: c.startDate,
+            end_date: c.endDate,
+            personal_goals: c.personalGoals,
+            daily_mission_ids: c.dailyMissionIds,
+            status: 'active',
+          },
+          `chal:${cid}`
+        );
+        await queueCloud(
+          'upsert_challenge_member',
+          { challenge_id: cid, user_id: userId, completed_days: 0, progress_percent: 0 },
+          `chal_mem:${cid}`
+        );
+      }
       pushToast('Challenge Started!', `${c.name} (${c.durationDays} days) is now active.`);
     },
-    [commitWorkspace, pushToast]
+    [commitWorkspace, userId, duoRoom, queueCloud, pushToast]
   );
 
   const logChallengeDay = useCallback(
     async (challengeId: string, dateStr?: string) => {
       const target = dateStr || todayDate;
+      let updatedCh: ChallengeItem | null = null;
       await commitWorkspace((prev) => {
         const nowIso = new Date().toISOString();
         let bonusXp = 0;
@@ -1869,12 +2370,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             bonusXp = c.durationDays >= 30 ? XP_REWARDS.MONTHLY_CHALLENGE : XP_REWARDS.WEEKLY_GOAL;
             completedName = c.name;
           }
-          return {
+          updatedCh = {
             ...c,
             completedDates: nextDates,
             status: isNowDone ? ('completed' as const) : c.status,
             certificateIssuedAt: isNowDone ? nowIso : c.certificateIssuedAt,
           };
+          return updatedCh;
         });
 
         const nextXp =
@@ -1895,9 +2397,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             : prev.xpTransactions;
         return { ...prev, challenges: nextChallenges, xpTransactions: nextXp };
       }, true);
+      if (updatedCh && userId) {
+        const ch = updatedCh as ChallengeItem;
+        const pct = Math.min(100, Number(((ch.completedDates.length / Math.max(1, ch.durationDays)) * 100).toFixed(2)));
+        await queueCloud(
+          'upsert_challenge_member',
+          {
+            challenge_id: ch.id,
+            user_id: userId,
+            completed_days: ch.completedDates.length,
+            progress_percent: pct,
+            certificate_issued_at: ch.certificateIssuedAt ?? null,
+          },
+          `chal:log:${ch.id}:${target}`
+        );
+      }
       pushToast('Challenge Day Logged!', 'One step closer to your milestone.');
     },
-    [todayDate, commitWorkspace, pushToast]
+    [todayDate, commitWorkspace, userId, queueCloud, pushToast]
   );
 
   const saveDailyPlan = useCallback(
@@ -1911,8 +2428,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             : [...prev.dailyPlans, plan],
         };
       });
+      if (userId) {
+        await queueCloud(
+          'upsert_daily_plan',
+          {
+            user_id: userId,
+            plan_date: plan.planDate,
+            top_three_goals: plan.topThreeGoals,
+            morning_routine_completed_at: plan.morningRoutineCompletedAt ?? null,
+            notes: plan.notes ?? '',
+          },
+          `plan:${plan.planDate}`
+        );
+      }
     },
-    [commitWorkspace]
+    [commitWorkspace, userId, queueCloud]
   );
 
   const saveDailyReflection = useCallback(
@@ -1928,9 +2458,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             : [full, ...prev.dailyReflections],
         };
       });
+      if (userId) {
+        await queueCloud(
+          'upsert_daily_reflection',
+          {
+            user_id: userId,
+            reflection_date: refl.reflectionDate,
+            accomplished: refl.accomplished,
+            obstacles: refl.obstacles,
+            proud_of: refl.proudOf,
+            improve_tomorrow: refl.improveTomorrow,
+            tomorrow_top_task: refl.tomorrowTopTask,
+            energy_rating: refl.energyRating,
+            focus_rating: refl.focusRating,
+            mood_rating: refl.moodRating,
+            satisfaction_rating: refl.satisfactionRating,
+          },
+          `refl:${refl.reflectionDate}`
+        );
+      }
       pushToast('Evening Reflection Saved', 'Rest well — tomorrow’s plan is ready.', 'purple');
     },
-    [commitWorkspace, pushToast]
+    [commitWorkspace, userId, queueCloud, pushToast]
   );
 
   const dismissNotification = useCallback(
@@ -1939,8 +2488,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ...prev,
         notifications: prev.notifications.map((n) => (n.id === id ? { ...n, readAt: new Date().toISOString() } : n)),
       }));
+      await queueCloud('dismiss_notification', { id }, `notif:dismiss:${id}`);
     },
-    [commitWorkspace]
+    [commitWorkspace, queueCloud]
   );
 
   const snoozeNotification = useCallback(
@@ -1950,9 +2500,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ...prev,
         notifications: prev.notifications.map((n) => (n.id === id ? { ...n, snoozedUntil } : n)),
       }));
+      await queueCloud('snooze_notification', { id, snoozedUntil }, `notif:snooze:${id}:${snoozedUntil}`);
       pushToast(`Snoozed for ${minutes}m`, 'We’ll gently nudge you again shortly.', 'amber');
     },
-    [commitWorkspace, pushToast]
+    [commitWorkspace, queueCloud, pushToast]
   );
 
   const addInAppNotification = useCallback(

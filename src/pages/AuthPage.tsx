@@ -218,11 +218,20 @@ export function AuthPage() {
         </Card>
 
         {authMode === 'local' && (
-          <p className="text-center text-[11px] text-zinc-500 leading-relaxed px-2">
-            Running in <strong className="text-zinc-300">Local Offline-First Mode</strong> (no Supabase env keys detected yet).
-            All accounts and habits are stored privately in your browser’s IndexedDB with zero fabricated data.
-            Configure <code className="text-emerald-400">.env</code> to sync with Supabase Cloud.
-          </p>
+          <div className="rounded-xl border border-amber-500/30 bg-amber-950/30 p-3 text-center text-[11px] text-amber-200 leading-relaxed">
+            {import.meta.env.PROD ? (
+              <>
+                <strong>Cloud Backend Configuration Required:</strong> Supabase environment variables (
+                <code>VITE_SUPABASE_URL</code>, <code>VITE_SUPABASE_PUBLISHABLE_KEY</code>) are not configured on this deployment.
+                Local browser storage is active for preview only — do not rely on it for cross-device production sync.
+              </>
+            ) : (
+              <>
+                Running in <strong className="text-white">Local Offline-First Dev Mode</strong> (no Supabase env keys detected).
+                Accounts stay isolated in this browser’s IndexedDB. Configure <code className="text-emerald-400">.env.local</code> for Supabase Cloud sync.
+              </>
+            )}
+          </div>
         )}
       </motion.div>
     </div>

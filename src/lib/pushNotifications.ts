@@ -88,9 +88,29 @@ export function isWithinQuietHours(nowHHMM: string, startHHMM: string, endHHMM: 
 export function triggerLocalNotificationPreview(title: string, body: string) {
   if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
     try {
-      new Notification(title, { body, icon: '/icons/icon-192.svg' });
+      new Notification(title, { body, icon: '/icons/icon-192.png' });
     } catch {
       // ignore if service-worker-only browser (e.g. Android Chrome)
     }
+  }
+}
+
+export async function sendServerTestPush(): Promise<{ ok: boolean; message: string }> {
+  if (!supabase) {
+    return { ok: false, message: 'Server Web Push requires Supabase Edge Functions; local preview shown instead.' };
+  }
+  try {
+    const { data, error } = await supabase.functions.invoke('send-push-notifications', {
+      body: { action: 'test_push' },
+    });
+    if (error) {
+      return { ok: false, message: error.message || 'Could not reach push dispatcher Edge Function.' };
+    }
+    if (data?.ok) {
+      return { ok: true, message: `Real Web Push delivered to ${data.delivered ?? 1} subscribed device(s)!` };
+    }
+    return { ok: false, message: data?.error || 'No active push subscription found on this device.' };
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : 'Push dispatch failed.' };
   }
 }
