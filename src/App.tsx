@@ -22,7 +22,7 @@ function PageLoader() {
 }
 
 function AppContent() {
-  const { isLoading, userId, workspace, activeTab } = useApp();
+  const { isLoading, userId, workspace, activeTab, passwordRecoveryMode } = useApp();
   const [motivateOpen, setMotivateOpen] = useState(false);
   const [rescueOpen, setRescueOpen] = useState(false);
   const [morningOpen, setMorningOpen] = useState(false);
@@ -39,7 +39,7 @@ function AppContent() {
     );
   }
 
-  if (!userId || !workspace) {
+  if (passwordRecoveryMode || !userId || !workspace) {
     return <AuthPage />;
   }
 

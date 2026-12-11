@@ -81,7 +81,7 @@ function asNumberArray(val: unknown, fallback: number[] = []): number[] {
  */
 export async function hydrateWorkspaceFromSupabase(
   userId: string,
-  email: string,
+  username: string,
   fallbackName: string
 ): Promise<UserWorkspaceData | null> {
   if (!supabase) return null;
@@ -465,7 +465,9 @@ export async function hydrateWorkspaceFromSupabase(
   return {
     profile: {
       id: userId,
-      email,
+      username: String(p.username ?? username ?? 'warrior'),
+      recoveryEmail: p.recovery_email ? String(p.recovery_email) : undefined,
+      recoveryEmailVerified: Boolean(p.recovery_email_verified),
       displayName: String(p.display_name ?? fallbackName ?? 'Warrior'),
       timezone: String(p.timezone ?? DEFAULT_TIMEZONE),
       disciplineWhy: String(p.discipline_why ?? ''),

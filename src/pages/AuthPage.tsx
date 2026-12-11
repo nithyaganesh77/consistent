@@ -1,39 +1,67 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
-import { ShieldCheck, Sparkles, Lock, Mail, User, ArrowRight, KeyRound, Database } from 'lucide-react';
+import {
+  ShieldCheck,
+  Sparkles,
+  Lock,
+  Mail,
+  User,
+  AtSign,
+  ArrowRight,
+  KeyRound,
+  Database,
+} from 'lucide-react';
 import { useApp } from '@/store/AppContext';
 import { Button, Card, Input, Badge } from '@/components/ui/Primitives';
+import { normalizeUsername } from '@/lib/usernameAuth';
 
 export function AuthPage() {
   const {
     authMode,
     authCallbackError,
     clearAuthCallbackError,
+    passwordRecoveryMode,
     signIn,
     signUp,
-    signInWithGoogle,
     requestPasswordReset,
+    completePasswordRecovery,
   } = useApp();
+
   const [mode, setMode] = useState<'signin' | 'signup' | 'reset'>('signup');
-  const [email, setEmail] = useState('');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
+  const [recoveryEmail, setRecoveryEmail] = useState('');
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  const normalizedPreview = normalizeUsername(username);
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    clearAuthCallbackError();
     setFeedback(null);
     setSubmitting(true);
     try {
+      if (passwordRecoveryMode) {
+        if (password !== confirmPassword) {
+          setFeedback({ ok: false, text: 'Passwords do not match.' });
+          return;
+        }
+        const res = await completePasswordRecovery(password);
+        setFeedback({ ok: res.ok, text: res.message });
+        return;
+      }
+
       if (mode === 'signup') {
-        const res = await signUp(email, password, displayName);
+        const res = await signUp(username, password, displayName, recoveryEmail || undefined);
         setFeedback({ ok: res.ok, text: res.message });
       } else if (mode === 'signin') {
-        const res = await signIn(email, password);
+        const res = await signIn(username, password);
         setFeedback({ ok: res.ok, text: res.message });
       } else {
-        const res = await requestPasswordReset(email);
+        const res = await requestPasswordReset(username);
         setFeedback({ ok: res.ok, text: res.message });
       }
     } finally {
@@ -73,80 +101,162 @@ export function AuthPage() {
         </div>
 
         <Card className="space-y-5">
-          {/* Mode Tabs */}
-          <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-zinc-900/90 p-1 border border-white/5">
-            <button
-              type="button"
-              onClick={() => {
-                setMode('signup');
-                setFeedback(null);
-              }}
-              className={`h-9 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                mode === 'signup' ? 'bg-emerald-500 text-zinc-950' : 'text-zinc-400 hover:text-white'
-              }`}
-            >
-              Create Account
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode('signin');
-                setFeedback(null);
-              }}
-              className={`h-9 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                mode === 'signin' ? 'bg-emerald-500 text-zinc-950' : 'text-zinc-400 hover:text-white'
-              }`}
-            >
-              Sign In
-            </button>
-          </div>
+          {passwordRecoveryMode ? (
+            <div className="space-y-1.5 text-center">
+              <h2 className="text-lg font-display font-bold text-white">Set a New Password</h2>
+              <p className="text-xs text-zinc-400">
+                Choose a strong password (at least 8 characters) to complete account recovery.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-zinc-900/90 p-1 border border-white/5">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('signup');
+                  setFeedback(null);
+                }}
+                className={`h-9 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  mode === 'signup' ? 'bg-emerald-500 text-zinc-950' : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                Create Account
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('signin');
+                  setFeedback(null);
+                }}
+                className={`h-9 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  mode === 'signin' ? 'bg-emerald-500 text-zinc-950' : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                Sign In
+              </button>
+            </div>
+          )}
 
           <form onSubmit={handleSubmit} className="space-y-3.5">
-            {mode === 'signup' && (
-              <div className="space-y-1.5">
-                <label htmlFor="auth-name" className="text-xs font-medium text-zinc-300 flex items-center gap-1.5">
-                  <User className="h-3.5 w-3.5 text-emerald-400" /> Your Name
-                </label>
-                <Input
-                  id="auth-name"
-                  type="text"
-                  placeholder="e.g. Aarav or Priya"
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  required
-                />
-              </div>
-            )}
+            {passwordRecoveryMode ? (
+              <>
+                <div className="space-y-1.5">
+                  <label htmlFor="auth-new-pass" className="text-xs font-medium text-zinc-300 flex items-center gap-1.5">
+                    <Lock className="h-3.5 w-3.5 text-emerald-400" /> New Password
+                  </label>
+                  <Input
+                    id="auth-new-pass"
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="At least 8 characters"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    minLength={8}
+                    required
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="auth-confirm-pass" className="text-xs font-medium text-zinc-300 flex items-center gap-1.5">
+                    <Lock className="h-3.5 w-3.5 text-emerald-400" /> Confirm New Password
+                  </label>
+                  <Input
+                    id="auth-confirm-pass"
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="Re-enter your new password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    minLength={8}
+                    required
+                  />
+                </div>
+              </>
+            ) : (
+              <>
+                {mode === 'signup' && (
+                  <div className="space-y-1.5">
+                    <label htmlFor="auth-name" className="text-xs font-medium text-zinc-300 flex items-center gap-1.5">
+                      <User className="h-3.5 w-3.5 text-emerald-400" /> Your Name
+                    </label>
+                    <Input
+                      id="auth-name"
+                      type="text"
+                      autoComplete="name"
+                      placeholder="e.g. Aarav or Priya"
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                      required
+                    />
+                  </div>
+                )}
 
-            <div className="space-y-1.5">
-              <label htmlFor="auth-email" className="text-xs font-medium text-zinc-300 flex items-center gap-1.5">
-                <Mail className="h-3.5 w-3.5 text-emerald-400" /> Email Address
-              </label>
-              <Input
-                id="auth-email"
-                type="email"
-                placeholder="you@example.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-              />
-            </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="auth-username" className="text-xs font-medium text-zinc-300 flex items-center gap-1.5">
+                    <AtSign className="h-3.5 w-3.5 text-emerald-400" /> Username
+                  </label>
+                  <Input
+                    id="auth-username"
+                    type="text"
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    placeholder="e.g. aarav_01"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    required
+                  />
+                  {mode === 'signup' && (
+                    <p className="text-[11px] text-zinc-500">
+                      3–24 characters (letters, numbers, underscores). Unique & case-insensitive
+                      {normalizedPreview ? ` → @${normalizedPreview}` : ''}.
+                    </p>
+                  )}
+                </div>
 
-            {mode !== 'reset' && (
-              <div className="space-y-1.5">
-                <label htmlFor="auth-pass" className="text-xs font-medium text-zinc-300 flex items-center gap-1.5">
-                  <Lock className="h-3.5 w-3.5 text-emerald-400" /> Password
-                </label>
-                <Input
-                  id="auth-pass"
-                  type="password"
-                  placeholder="At least 8 characters"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  minLength={8}
-                  required
-                />
-              </div>
+                {mode !== 'reset' && (
+                  <div className="space-y-1.5">
+                    <label htmlFor="auth-pass" className="text-xs font-medium text-zinc-300 flex items-center gap-1.5">
+                      <Lock className="h-3.5 w-3.5 text-emerald-400" /> Password
+                    </label>
+                    <Input
+                      id="auth-pass"
+                      type="password"
+                      autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                      placeholder="At least 8 characters"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      minLength={8}
+                      required
+                    />
+                  </div>
+                )}
+
+                {mode === 'signup' && (
+                  <div className="space-y-1.5">
+                    <label htmlFor="auth-recovery-email" className="text-xs font-medium text-zinc-300 flex items-center gap-1.5">
+                      <Mail className="h-3.5 w-3.5 text-purple-400" /> Recovery Email{' '}
+                      <span className="text-zinc-500 font-normal">(Optional)</span>
+                    </label>
+                    <Input
+                      id="auth-recovery-email"
+                      type="email"
+                      autoComplete="email"
+                      placeholder="Optional — used only if you forget your password"
+                      value={recoveryEmail}
+                      onChange={(e) => setRecoveryEmail(e.target.value)}
+                    />
+                    <p className="text-[11px] text-zinc-500">
+                      Not required to sign up. If added, we’ll send a verification link so you can recover your account later.
+                    </p>
+                  </div>
+                )}
+
+                {mode === 'reset' && (
+                  <p className="text-[11px] text-zinc-400 leading-relaxed">
+                    Enter your username. If you linked and verified an optional recovery email, we’ll send a secure reset link to that inbox.
+                  </p>
+                )}
+              </>
             )}
 
             {(feedback || authCallbackError) && (
@@ -163,58 +273,33 @@ export function AuthPage() {
             )}
 
             <Button type="submit" className="w-full" disabled={submitting}>
-              {mode === 'signup'
-                ? 'Start My Journey'
-                : mode === 'signin'
-                  ? 'Sign In'
-                  : 'Send Recovery Link'}
+              {passwordRecoveryMode
+                ? 'Update Password'
+                : mode === 'signup'
+                  ? 'Start My Journey'
+                  : mode === 'signin'
+                    ? 'Sign In'
+                    : 'Send Recovery Link'}
               <ArrowRight className="h-4 w-4" />
             </Button>
           </form>
 
-          {mode !== 'reset' && (
-            <>
-              <div className="relative flex items-center justify-center">
-                <div className="w-full border-t border-white/10" />
-                <span className="bg-[#14141a] px-3 text-[11px] text-zinc-500">or</span>
-                <div className="w-full border-t border-white/10" />
-              </div>
-
-              <Button
+          {!passwordRecoveryMode && (
+            <div className="flex items-center justify-between pt-1 text-xs text-zinc-400">
+              <button
                 type="button"
-                variant="secondary"
-                className="w-full"
-                onClick={async () => {
-                  clearAuthCallbackError();
-                  const res = await signInWithGoogle();
-                  setFeedback({ ok: res.ok, text: res.message });
+                onClick={() => {
+                  setMode(mode === 'reset' ? 'signin' : 'reset');
+                  setFeedback(null);
                 }}
+                className="inline-flex items-center gap-1 hover:text-emerald-400 transition-colors cursor-pointer"
               >
-                <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
-                  <path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/>
-                  <path fill="#34A853" d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"/>
-                  <path fill="#FBBC05" d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"/>
-                  <path fill="#EA4335" d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/>
-                </svg>
-                Continue with Google
-              </Button>
-            </>
+                <KeyRound className="h-3.5 w-3.5" />
+                {mode === 'reset' ? 'Back to Sign In' : 'Forgot password?'}
+              </button>
+              <span className="text-[11px] text-zinc-500">100% Private Habits</span>
+            </div>
           )}
-
-          <div className="flex items-center justify-between pt-1 text-xs text-zinc-400">
-            <button
-              type="button"
-              onClick={() => {
-                setMode(mode === 'reset' ? 'signin' : 'reset');
-                setFeedback(null);
-              }}
-              className="inline-flex items-center gap-1 hover:text-emerald-400 transition-colors cursor-pointer"
-            >
-              <KeyRound className="h-3.5 w-3.5" />
-              {mode === 'reset' ? 'Back to Sign In' : 'Forgot password?'}
-            </button>
-            <span className="text-[11px] text-zinc-500">100% Private Habits</span>
-          </div>
         </Card>
 
         {authMode === 'local' && (
@@ -228,7 +313,7 @@ export function AuthPage() {
             ) : (
               <>
                 Running in <strong className="text-white">Local Offline-First Dev Mode</strong> (no Supabase env keys detected).
-                Accounts stay isolated in this browser’s IndexedDB. Configure <code className="text-emerald-400">.env.local</code> for Supabase Cloud sync.
+                Accounts stay isolated in this browser’s IndexedDB with salted password hashing & login rate limiting.
               </>
             )}
           </div>

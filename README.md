@@ -14,7 +14,7 @@ A mobile-first, privacy-first Progressive Web App designed for two friends who r
 ---
 
 ## Features Implemented
-- **Authentication & Onboarding:** Email/password, Google OAuth (Supabase Auth), password recovery, 10-question skippable behavioral onboarding, top-3 priority habit guidance, `Asia/Kolkata` default timezone, and Dual-Mode storage (Supabase Cloud when `.env` is configured, or Local Offline-First Mode in IndexedDB for zero-config local use).
+- **Authentication & Onboarding:** Unique case-insensitive `@username` + password authentication via Supabase Auth & server-side mapping (`username-auth` Edge Function), optional verified recovery email for password reset, 10-question skippable behavioral onboarding, top-3 priority habit guidance, `Asia/Kolkata` default timezone, and Dual-Mode storage (Supabase Cloud when `.env` is configured, or Local Offline-First Mode in IndexedDB for zero-config local use).
 - **Main Dashboard:** Personalized greeting, prominent Daily Motivational Poster hero (official Pinterest Pin/Board embeds + 24 original offline-ready posters), side-by-side animated characters, Today's Missions with Complete / Minimum / Undo, Never Miss Twice comeback banner, progress ring, streak, quick focus, weekly overview, Smart rule-based difficulty suggestions, and Vision Board preview.
 - **Pinterest Motivational Engine:** Official `pinit.js` (`data-pin-build="doBuild"`) `embedPin` and `embedBoard` widgets, strict HTTPS Pinterest URL validation, all 18 categories with official Pinterest search helper links (zero invented URLs), daily non-repeating rule-based recommender, favorites, Motivation Vault (500 MB soft budget, client-side image compression, privacy-enhanced `youtube-nocookie.com` video links), fullscreen **"MOTIVATE ME"** action screen, and privacy kill-switch to disable third-party embeds.
 - **Daily Habits & Wake-Up Challenge:** 14 editable templates, custom habits with schedule version history, planned rest days, Emergency Easy Mode, dedicated Wake-Up Challenge distinguishing actual check-in timestamp from self-reported wake time, grace period, sleep tracking, weekly chart, and honest native phone alarm setup instructions.
@@ -44,11 +44,13 @@ Without a `.env` file, DUO runs cleanly in **Local Offline-First Mode** (per-acc
 
 ## Supabase Free-Tier Setup Guide
 1. Create a free project at [supabase.com](https://supabase.com) (stay strictly on the Free Plan; do not enable paid billing).
-2. Open **SQL Editor** and run the three migrations in order:
+2. Open **SQL Editor** and run the five migrations in order:
    - `supabase/migrations/0001_initial_schema.sql`
    - `supabase/migrations/0002_rls_and_rpcs.sql`
    - `supabase/migrations/0003_storage_and_cron.sql`
-3. In **Authentication → Providers**, enable **Email** and optionally **Google** (add your Cloudflare Pages URL to Redirect URLs).
+   - `supabase/migrations/0004_remediation_hardening_and_scheduler.sql`
+   - `supabase/migrations/0005_username_auth.sql`
+3. In **Authentication → URL Configuration**, add your Cloudflare Pages URL and `/auth/recovery` redirect URL (used only when a user optionally verifies a recovery email). No third-party OAuth providers are needed.
 4. Generate free VAPID keys for Web Push:
    ```bash
    npx web-push generate-vapid-keys
@@ -56,9 +58,11 @@ Without a `.env` file, DUO runs cleanly in **Local Offline-First Mode** (per-acc
 5. Deploy Edge Functions & set server-only secrets (never commit or prefix with `VITE_`):
    ```bash
    supabase secrets set VAPID_PUBLIC_KEY=... VAPID_PRIVATE_KEY=... VAPID_SUBJECT=mailto:you@example.com CRON_SECRET=<random-hex>
+   supabase functions deploy username-auth
    supabase functions deploy send-push-notifications
    supabase functions deploy export-user-data
    supabase functions deploy delete-user-account
+   supabase functions deploy resolve-pinterest-url
    ```
 6. Enable `pg_cron` and `pg_net` extensions and schedule `send-push-notifications` every 5 minutes using the commented template in `0003_storage_and_cron.sql`.
 

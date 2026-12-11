@@ -93,13 +93,15 @@ describe('Offline Queue Deduplication, Achievements & Account Deletion', () => {
     const uid = 'u-delete-me';
     await saveLocalAccount({
       id: uid,
-      email: 'del@duo.test',
+      username: 'temp_del',
+      usernameNormalized: 'temp_del',
+      passwordSalt: '0011223344556677',
       passwordHash: 'hash',
       displayName: 'Temp',
-      emailVerified: true,
+      recoveryEmailVerified: false,
       createdAt: '2026-01-01T00:00:00Z',
     });
-    await saveUserWorkspace(uid, createInitialWorkspace(uid, 'del@duo.test', 'Temp'));
+    await saveUserWorkspace(uid, createInitialWorkspace(uid, 'temp_del', 'Temp'));
     expect(await loadUserWorkspace(uid)).not.toBeNull();
 
     await deleteLocalAccount(uid);

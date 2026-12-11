@@ -8,8 +8,9 @@ DUO — Rise Together is engineered from the database up so **friends cannot sur
 - **Solo Freedom & Clean Exit:** Leaving a DUO room deletes only the user's `room_members` row. All personal habits, XP, character unlocks, vision boards, and reflections remain 100% intact.
 
 ## 2. Database & Row Level Security (RLS)
-- **RLS Enabled Everywhere:** `ALTER TABLE ... ENABLE ROW LEVEL SECURITY` + `FORCE ROW LEVEL SECURITY` on all 43 tables (42 core + `invite_redemption_attempts`).
+- **RLS Enabled Everywhere:** `ALTER TABLE ... ENABLE ROW LEVEL SECURITY` + `FORCE ROW LEVEL SECURITY` on all 45 tables (42 core + `invite_redemption_attempts`, `user_auth_identities`, `auth_login_attempts`).
 - **Ownership Enforcement:** All personal tables enforce `auth.uid() = user_id` across `SELECT`, `INSERT`, `UPDATE`, and `DELETE`.
+- **Zero Plaintext Passwords & Zero Email Enumeration:** `user_auth_identities` and `auth_login_attempts` revoke all access from `anon`/`authenticated` (`service_role` only). Passwords are hashed and verified exclusively by Supabase Auth (GoTrue) in cloud mode or salted PBKDF2 (100,000 iterations) in local offline dev mode.
 - **No Broad Joins:** Cross-user access is blocked at the table level. Partner cosmetics are read exclusively through the `get_duo_partner_summary()` `SECURITY DEFINER` function, which verifies `room_members` co-membership and masks optional fields per `sharing_preferences`.
 - **Anti-IDOR & Economy Integrity:**
   - `xp_transactions`, `coin_transactions`, and `user_achievements` disallow arbitrary client-side `UPDATE`/`DELETE` and validate awards server-side via transactional RPCs with `UNIQUE(user_id, idempotency_key)` to stop duplicate XP farming.
@@ -19,8 +20,9 @@ DUO — Rise Together is engineered from the database up so **friends cannot sur
   - Database triggers enforce `<= 2` members per `duo_rooms` row.
 
 ## 3. Authentication & Session Security
-- Managed via Supabase Auth (bcrypt/argon2 password hashing, email verification, PKCE OAuth flow for Google Sign-In, secure password reset emails).
-- Rate limiting enabled on login, signup, password recovery, and invite-code redemption.
+- Username + password authentication only (Google OAuth removed completely; unique case-insensitive `@username` 3–24 chars via server-only `username-auth` Edge Function mapping to Supabase Auth).
+- Brute-force login rate limiting: max 5 failed attempts per username per 15 minutes (server-side in `auth_login_attempts` and client-side in local dev mode), plus registration and recovery request limits.
+- Optional account recovery via a user-added, verified recovery email (`sync_verified_recovery_email` trigger updates `user_auth_identities` only after link verification).
 - Logout clears Supabase session tokens, purges user-scoped IndexedDB caches, and revokes/deactivates local Web Push subscription bindings if requested.
 - Full **Personal Data Export** (JSON download) and **Account Deletion** (cascading delete across DB + private storage objects + Auth user via authenticated Edge Function).
 

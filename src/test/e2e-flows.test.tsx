@@ -105,11 +105,11 @@ describe('End-to-End Multi-Account Privacy & Core Flows', () => {
     const user = userEvent.setup();
     render(<App />);
 
-    // 1. Auth screen: Create account
+    // 1. Auth screen: Create account with Username + Password (zero Google OAuth)
     const nameInput = await screen.findByLabelText(/Your Name/i);
     await user.type(nameInput, 'Aarav');
-    await user.type(screen.getByLabelText(/Email Address/i), 'aarav.e2e@duo.test');
-    await user.type(screen.getByLabelText(/Password/i), 'StrongPass123!');
+    await user.type(screen.getByLabelText(/Username/i), 'aarav_e2e');
+    await user.type(screen.getByLabelText(/^Password$/i), 'StrongPass123!');
     await user.click(screen.getByRole('button', { name: /Start My Journey/i }));
 
     // 2. Onboarding: Skip optional questions straight to dashboard with default 3 habits

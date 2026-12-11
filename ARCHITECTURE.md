@@ -18,8 +18,8 @@
 │                          Supabase Platform                              │
 │  ┌──────────────┐  ┌──────────────────────────┐  ┌───────────────────┐  │
 │  │ Supabase Auth│  │ PostgreSQL + Strict RLS  │  │ Private Storage   │  │
-│  │ Email/Google │  │ 41 Normalized Tables     │  │ Signed URLs only  │  │
-│  └──────────────┘  │ Transactional RPCs       │  │ 500 MB Budget     │  │
+│  │ @username +  │  │ 45 Normalized Tables     │  │ Signed URLs only  │  │
+│  │ Password     │  │ Transactional RPCs       │  │ 500 MB Budget     │  │
 │                    │ Scoped DUO Projection    │  └───────────────────┘  │
 │  ┌──────────────┐  └────────────┬─────────────┘  ┌───────────────────┐  │
 │  │ Realtime     │◄──────────────┘                │ Edge Functions +  │  │
@@ -84,7 +84,7 @@ src/
 │   ├── pinterest/               # Official PinterestEmbed, PosterCard, PosterCarousel, AddPosterModal
 │   └── modals/                  # ProcrastinationRescue, FullscreenMotivateMe, MorningRoutine, LevelUpToast
 └── pages/
-    ├── AuthPage.tsx             # Sign in, Register, Google OAuth, Password Recovery
+    ├── AuthPage.tsx             # Username + Password Sign In, Register, Verified-Email Recovery
     ├── OnboardingPage.tsx       # 10-question behavioral setup, 3 habits, character, DUO room
     ├── HomePage.tsx             # Hero Dashboard
     ├── MissionsPage.tsx         # Habits, Wake-Up Challenge, Challenges, Focus Timer

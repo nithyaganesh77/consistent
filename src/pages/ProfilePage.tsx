@@ -65,6 +65,7 @@ export function ProfilePage() {
     leaveDuoRoom,
     regenerateInviteCode,
     exportUserData,
+    setRecoveryEmail,
     signOut,
     deleteAccount,
     addInAppNotification,
@@ -79,6 +80,8 @@ export function ProfilePage() {
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [roomErr, setRoomErr] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [recoveryInput, setRecoveryInput] = useState('');
+  const [recoverySaving, setRecoverySaving] = useState(false);
   const [installPrompt, setInstallPrompt] = useState<{ prompt: () => Promise<void> } | null>(null);
 
   useEffect(() => {
@@ -105,7 +108,7 @@ export function ProfilePage() {
         <div>
           <h1 className="text-2xl font-bold font-display">Profile & Sanctuary</h1>
           <p className="text-xs text-zinc-400">
-            {profile.displayName} ({profile.email}) • {character.coins} Virtual Coins
+            {profile.displayName} (@{profile.username}) • {character.coins} Virtual Coins
           </p>
         </div>
         <Button size="sm" variant="secondary" onClick={() => void signOut()}>
@@ -646,6 +649,58 @@ export function ProfilePage() {
                   ))}
                 </select>
               </div>
+            </div>
+
+            {/* Optional Verified Recovery Email */}
+            <div className="pt-3 border-t border-white/10 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <div className="text-sm font-medium">Optional Account Recovery Email</div>
+                  <div className="text-xs text-zinc-400">
+                    {profile.recoveryEmail ? (
+                      <>
+                        Linked: <span className="text-zinc-200">{profile.recoveryEmail}</span>{' '}
+                        ({profile.recoveryEmailVerified ? 'Verified' : 'Pending verification link'})
+                      </>
+                    ) : (
+                      'Add & verify an optional email to enable self-service password reset for your @username.'
+                    )}
+                  </div>
+                </div>
+                <Badge tone={profile.recoveryEmailVerified ? 'emerald' : 'default'}>
+                  {profile.recoveryEmailVerified ? 'Verified' : 'Optional'}
+                </Badge>
+              </div>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!recoveryInput.trim()) return;
+                  setRecoverySaving(true);
+                  try {
+                    const res = await setRecoveryEmail(recoveryInput);
+                    pushToast(
+                      res.ok ? 'Recovery Email Updated' : 'Invalid Email',
+                      res.message,
+                      res.ok ? 'emerald' : 'rose'
+                    );
+                    if (res.ok) setRecoveryInput('');
+                  } finally {
+                    setRecoverySaving(false);
+                  }
+                }}
+                className="flex flex-col sm:flex-row gap-2"
+              >
+                <Input
+                  type="email"
+                  value={recoveryInput}
+                  onChange={(e) => setRecoveryInput(e.target.value)}
+                  placeholder="recovery@example.com"
+                  className="flex-1"
+                />
+                <Button type="submit" size="sm" variant="secondary" disabled={recoverySaving}>
+                  {recoverySaving ? 'Sending...' : profile.recoveryEmail ? 'Update & Verify' : 'Add Recovery Email'}
+                </Button>
+              </form>
             </div>
           </Card>
 

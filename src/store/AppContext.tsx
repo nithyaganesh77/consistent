@@ -31,6 +31,7 @@ import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import {
   createLocalDuoRoom,
   deleteLocalAccount,
+  generateSaltHex,
   getLocalDuoRoomForUser,
   getOfflineQueue,
   hashSecret,
@@ -43,6 +44,13 @@ import {
   saveLocalAccount,
   saveUserWorkspace,
 } from '@/lib/offlineDb';
+import {
+  checkLocalLoginRateLimit,
+  recordLocalLoginAttempt,
+  validateOptionalRecoveryEmail,
+  validatePasswordStrength,
+  validateUsername,
+} from '@/lib/usernameAuth';
 import {
   flushOfflineMutationQueue,
   hydrateWorkspaceFromSupabase,
@@ -58,12 +66,19 @@ import { generateId } from '@/lib/utils';
 
 const ACTIVE_LOCAL_USER_KEY = 'duo_active_local_user_id';
 
-export function createInitialWorkspace(userId: string, email: string, displayName: string): UserWorkspaceData {
+export function createInitialWorkspace(
+  userId: string,
+  username: string,
+  displayName: string,
+  recoveryEmail?: string
+): UserWorkspaceData {
   const now = new Date().toISOString();
   return {
     profile: {
       id: userId,
-      email,
+      username,
+      recoveryEmail,
+      recoveryEmailVerified: false,
       displayName: displayName || 'Warrior',
       timezone: DEFAULT_TIMEZONE,
       disciplineWhy: '',
@@ -167,6 +182,7 @@ interface AppContextValue {
   authMode: 'supabase' | 'local';
   authCallbackError: string | null;
   clearAuthCallbackError: () => void;
+  passwordRecoveryMode: boolean;
   isOnline: boolean;
   isLoading: boolean;
   userId: string | null;
@@ -184,11 +200,17 @@ interface AppContextValue {
   closeCelebrationModal: () => void;
   pendingSyncCount: number;
 
-  // Auth actions
-  signUp: (email: string, password: string, displayName: string) => Promise<{ ok: boolean; message: string }>;
-  signIn: (email: string, password: string) => Promise<{ ok: boolean; message: string }>;
-  signInWithGoogle: () => Promise<{ ok: boolean; message: string }>;
-  requestPasswordReset: (email: string) => Promise<{ ok: boolean; message: string }>;
+  // Auth actions (Username + Password only; optional verified recovery email)
+  signUp: (
+    username: string,
+    password: string,
+    displayName: string,
+    recoveryEmail?: string
+  ) => Promise<{ ok: boolean; message: string }>;
+  signIn: (username: string, password: string) => Promise<{ ok: boolean; message: string }>;
+  requestPasswordReset: (username: string) => Promise<{ ok: boolean; message: string }>;
+  setRecoveryEmail: (email: string) => Promise<{ ok: boolean; message: string }>;
+  completePasswordRecovery: (newPassword: string) => Promise<{ ok: boolean; message: string }>;
   signOut: () => Promise<void>;
   deleteAccount: () => Promise<void>;
   exportUserData: () => void;
@@ -290,6 +312,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return null;
   });
   const [userId, setUserId] = useState<string | null>(null);
+  const [passwordRecoveryMode, setPasswordRecoveryMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.location.pathname === '/auth/recovery' &&
+      (window.location.hash.includes('type=recovery') || window.location.search.includes('type=recovery'))
+    );
+  });
   const [workspace, setWorkspace] = useState<UserWorkspaceData | null>(null);
   const [duoRoom, setDuoRoom] = useState<DuoRoomInfo | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>('home');
@@ -416,17 +445,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setDuoRoom(localRoom);
   }, []);
 
-  // Load persisted session on startup & subscribe to Supabase OAuth/Auth state changes
+  // Load persisted session on startup & subscribe to Supabase Auth state changes
   useEffect(() => {
     let mounted = true;
 
     async function hydrateSupabaseUser(u: { id: string; email?: string; user_metadata?: Record<string, unknown> }) {
       if (!mounted) return;
       setUserId(u.id);
+      const metaUsername =
+        (typeof u.user_metadata?.username === 'string' && u.user_metadata.username) ||
+        (typeof u.user_metadata?.username_normalized === 'string' && u.user_metadata.username_normalized) ||
+        'warrior';
       const metaName =
         (typeof u.user_metadata?.full_name === 'string' && u.user_metadata.full_name) ||
         (typeof u.user_metadata?.name === 'string' && u.user_metadata.name) ||
-        (u.email ? u.email.split('@')[0] : 'Warrior');
+        metaUsername;
 
       // 1. Flush any pending local offline queue items first so unsynced changes aren't lost
       if (navigator.onLine) {
@@ -438,7 +471,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       let ws: UserWorkspaceData | null = null;
       if (navigator.onLine) {
         try {
-          ws = await hydrateWorkspaceFromSupabase(u.id, u.email || '', metaName);
+          ws = await hydrateWorkspaceFromSupabase(u.id, metaUsername, metaName);
         } catch {
           // Fall back to cached IndexedDB snapshot ONLY when cloud fetch fails transiently
         }
@@ -449,7 +482,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ws = await loadUserWorkspace(u.id);
       }
       if (!ws) {
-        ws = createInitialWorkspace(u.id, u.email || '', metaName);
+        ws = createInitialWorkspace(u.id, metaUsername, metaName);
       }
 
       await saveUserWorkspace(u.id, ws);
@@ -492,11 +525,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     void boot();
 
-    // Subscribe to live auth events (Google OAuth PKCE callback, token refresh, sign out)
+    // Subscribe to live auth events (token refresh, password recovery, verified email update, sign out)
     const subscription = supabase
       ? supabase.auth.onAuthStateChange((event, session) => {
           if (!mounted) return;
-          if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') && session?.user) {
+          if (event === 'PASSWORD_RECOVERY') {
+            setPasswordRecoveryMode(true);
+            setAuthCallbackError(null);
+            if (session?.user) {
+              void hydrateSupabaseUser(session.user);
+            }
+          } else if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') && session?.user) {
             setAuthCallbackError(null);
             void hydrateSupabaseUser(session.user);
             if (
@@ -506,6 +545,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               window.history.replaceState({}, document.title, '/');
             }
           } else if (event === 'SIGNED_OUT') {
+            setPasswordRecoveryMode(false);
             setUserId(null);
             setWorkspace(null);
             setDuoRoom(null);
@@ -641,85 +681,165 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [triggerCharacterAnim]
   );
 
-  // ---------------- AUTH ----------------
+  // ---------------- AUTH (USERNAME + PASSWORD ONLY) ----------------
   const signUp = useCallback(
-    async (email: string, password: string, displayName: string) => {
-      const cleanEmail = email.trim().toLowerCase();
-      if (!cleanEmail || password.length < 8) {
-        return { ok: false, message: 'Provide a valid email and a password of at least 8 characters.' };
-      }
+    async (username: string, password: string, displayName: string, recoveryEmail?: string) => {
+      const uCheck = validateUsername(username);
+      if (!uCheck.valid) return { ok: false, message: uCheck.error || 'Invalid username.' };
+      const pCheck = validatePasswordStrength(password);
+      if (!pCheck.valid) return { ok: false, message: pCheck.error || 'Invalid password.' };
+      const eCheck = validateOptionalRecoveryEmail(recoveryEmail || '');
+      if (!eCheck.valid) return { ok: false, message: eCheck.error || 'Invalid recovery email.' };
+
+      const cleanDisplay = displayName.trim() || uCheck.displayUsername;
 
       if (supabase) {
-        const { data, error } = await supabase.auth.signUp({
-          email: cleanEmail,
-          password,
-          options: { data: { full_name: displayName.trim() || 'Warrior' } },
+        const { data, error } = await supabase.functions.invoke('username-auth', {
+          body: {
+            action: 'register',
+            username: uCheck.displayUsername,
+            password,
+            displayName: cleanDisplay,
+            recoveryEmail: eCheck.normalized || undefined,
+          },
         });
-        if (error) return { ok: false, message: error.message };
-        if (data.user && data.session) {
-          const ws = createInitialWorkspace(data.user.id, cleanEmail, displayName.trim() || 'Warrior');
-          await saveUserWorkspace(data.user.id, ws);
-          setUserId(data.user.id);
-          setWorkspace(ws);
-          return { ok: true, message: 'Welcome to DUO! Let’s personalize your discipline system.' };
+        if (error || !data?.ok || !data?.session) {
+          const msg =
+            (data && typeof data.error === 'string' && data.error) ||
+            error?.message ||
+            'Could not create account. Please try another username.';
+          return { ok: false, message: msg };
         }
-        return { ok: true, message: 'Verification email sent! Confirm your email to sign in.' };
+
+        const { error: sessErr } = await supabase.auth.setSession({
+          access_token: data.session.access_token,
+          refresh_token: data.session.refresh_token,
+        });
+        if (sessErr) return { ok: false, message: sessErr.message };
+
+        // Optional recovery email: trigger Supabase's official verification email link
+        let recoveryNotice = '';
+        if (eCheck.normalized) {
+          const { error: recErr } = await supabase.auth.updateUser(
+            { email: eCheck.normalized },
+            { emailRedirectTo: `${window.location.origin}/auth/recovery` }
+          );
+          if (!recErr) {
+            recoveryNotice = ' Check your inbox to verify your optional recovery email.';
+          }
+        }
+
+        const uid = String(data.user.id);
+        const ws = createInitialWorkspace(uid, uCheck.displayUsername, cleanDisplay, eCheck.normalized);
+        await saveUserWorkspace(uid, ws);
+        setUserId(uid);
+        setWorkspace(ws);
+        setDuoRoom(null);
+        return {
+          ok: true,
+          message: `Welcome @${uCheck.displayUsername}!${recoveryNotice}`,
+        };
       }
 
+      // Local offline-first dev mode (salted PBKDF2 hash, never plaintext)
       const accounts = await listLocalAccounts();
-      if (accounts.some((a) => a.email === cleanEmail)) {
-        return { ok: false, message: 'An account with this email already exists on this device.' };
+      if (accounts.some((a) => a.usernameNormalized === uCheck.normalized)) {
+        return { ok: false, message: 'That username is already taken. Choose a different username.' };
       }
       const uid = generateId('user');
-      const passwordHash = await hashSecret(password);
+      const passwordSalt = generateSaltHex(16);
+      const passwordHash = await hashSecret(password, passwordSalt);
       await saveLocalAccount({
         id: uid,
-        email: cleanEmail,
+        username: uCheck.displayUsername,
+        usernameNormalized: uCheck.normalized,
+        passwordSalt,
         passwordHash,
-        displayName: displayName.trim() || 'Warrior',
-        emailVerified: true,
+        displayName: cleanDisplay,
+        recoveryEmail: eCheck.normalized,
+        recoveryEmailVerified: false,
         createdAt: new Date().toISOString(),
       });
-      const ws = createInitialWorkspace(uid, cleanEmail, displayName.trim() || 'Warrior');
+      const ws = createInitialWorkspace(uid, uCheck.displayUsername, cleanDisplay, eCheck.normalized);
       await saveUserWorkspace(uid, ws);
       localStorage.setItem(ACTIVE_LOCAL_USER_KEY, uid);
       setUserId(uid);
       setWorkspace(ws);
       setDuoRoom(null);
-      return { ok: true, message: 'Account created! Let’s set up your habits.' };
+      return { ok: true, message: `Account @${uCheck.displayUsername} created! Let’s set up your habits.` };
     },
     []
   );
 
   const signIn = useCallback(
-    async (email: string, password: string) => {
-      const cleanEmail = email.trim().toLowerCase();
+    async (username: string, password: string) => {
+      const uCheck = validateUsername(username);
+      if (!uCheck.valid || !password) {
+        return { ok: false, message: 'Invalid username or password.' };
+      }
+
       if (supabase) {
-        const { data, error } = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
-        if (error) return { ok: false, message: error.message };
-        if (data.user) {
-          let ws = await loadUserWorkspace(data.user.id);
-          if (!ws) {
-            ws = createInitialWorkspace(data.user.id, cleanEmail, data.user.user_metadata?.full_name || 'Warrior');
-            await saveUserWorkspace(data.user.id, ws);
-          }
-          setUserId(data.user.id);
-          setWorkspace(ws);
-          await refreshDuoRoomForUser(data.user.id);
-          return { ok: true, message: 'Signed in successfully.' };
+        const { data, error } = await supabase.functions.invoke('username-auth', {
+          body: {
+            action: 'login',
+            username: uCheck.displayUsername,
+            password,
+          },
+        });
+        if (error || !data?.ok || !data?.session) {
+          const msg =
+            (data && typeof data.error === 'string' && data.error) ||
+            'Invalid username or password.';
+          return { ok: false, message: msg };
         }
-        return { ok: false, message: 'Unable to sign in.' };
+        const { error: sessErr } = await supabase.auth.setSession({
+          access_token: data.session.access_token,
+          refresh_token: data.session.refresh_token,
+        });
+        if (sessErr) return { ok: false, message: sessErr.message };
+
+        const uid = String(data.user.id);
+        let ws: UserWorkspaceData | null;
+        try {
+          ws = await hydrateWorkspaceFromSupabase(uid, uCheck.displayUsername, uCheck.displayUsername);
+        } catch {
+          ws = await loadUserWorkspace(uid);
+        }
+        if (!ws) {
+          ws = createInitialWorkspace(uid, uCheck.displayUsername, uCheck.displayUsername);
+        }
+        await saveUserWorkspace(uid, ws);
+        setUserId(uid);
+        setWorkspace(ws);
+        await refreshDuoRoomForUser(uid);
+        return { ok: true, message: 'Signed in successfully.' };
+      }
+
+      // Local offline-first dev mode with brute-force rate limiting (max 5 failed attempts / 15 min)
+      const rate = checkLocalLoginRateLimit(uCheck.normalized);
+      if (!rate.allowed) {
+        return {
+          ok: false,
+          message: `Too many failed login attempts. Try again in ${rate.retryAfterMinutes} minute(s).`,
+        };
       }
 
       const accounts = await listLocalAccounts();
-      const acc = accounts.find((a) => a.email === cleanEmail);
-      if (!acc) return { ok: false, message: 'Invalid email or password.' };
-      const hash = await hashSecret(password);
-      if (hash !== acc.passwordHash) return { ok: false, message: 'Invalid email or password.' };
+      const acc = accounts.find((a) => a.usernameNormalized === uCheck.normalized);
+      if (!acc) {
+        recordLocalLoginAttempt(uCheck.normalized, false);
+        return { ok: false, message: 'Invalid username or password.' };
+      }
+      const hash = await hashSecret(password, acc.passwordSalt);
+      if (hash !== acc.passwordHash) {
+        recordLocalLoginAttempt(uCheck.normalized, false);
+        return { ok: false, message: 'Invalid username or password.' };
+      }
+      recordLocalLoginAttempt(uCheck.normalized, true);
 
       let ws = await loadUserWorkspace(acc.id);
       if (!ws) {
-        ws = createInitialWorkspace(acc.id, acc.email, acc.displayName);
+        ws = createInitialWorkspace(acc.id, acc.username, acc.displayName, acc.recoveryEmail);
         await saveUserWorkspace(acc.id, ws);
       }
       localStorage.setItem(ACTIVE_LOCAL_USER_KEY, acc.id);
@@ -731,41 +851,90 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [refreshDuoRoomForUser]
   );
 
-  const signInWithGoogle = useCallback(async () => {
-    if (!supabase) {
-      return {
-        ok: false,
-        message: 'Google Sign-In requires Supabase Auth configuration (see .env.example & README). Use Email & Password in Local Mode.',
-      };
-    }
-    setAuthCallbackError(null);
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: {
-        redirectTo: `${window.location.origin}/auth/callback`,
-        queryParams: {
-          prompt: 'select_account',
-          access_type: 'online',
-        },
-      },
-    });
-    if (error) return { ok: false, message: error.message };
-    return { ok: true, message: 'Redirecting to Google...' };
-  }, []);
+  const requestPasswordReset = useCallback(async (username: string) => {
+    const uCheck = validateUsername(username);
+    if (!uCheck.valid) return { ok: false, message: 'Enter your username first.' };
 
-  const requestPasswordReset = useCallback(async (email: string) => {
-    if (!email.trim()) return { ok: false, message: 'Enter your email address first.' };
     if (supabase) {
-      const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-        redirectTo: `${window.location.origin}/reset-password`,
+      const { data, error } = await supabase.functions.invoke('username-auth', {
+        body: {
+          action: 'request_recovery',
+          username: uCheck.displayUsername,
+          redirectTo: `${window.location.origin}/auth/recovery`,
+        },
       });
       if (error) return { ok: false, message: error.message };
-      return { ok: true, message: 'Password reset link sent to your email.' };
+      return {
+        ok: true,
+        message:
+          (data && typeof data.message === 'string' && data.message) ||
+          'If this username has a verified recovery email on file, a password reset link has been sent.',
+      };
     }
+
     return {
       ok: true,
-      message: 'Local Offline Mode stores accounts only on this device. Connect Supabase Auth for email-based password recovery.',
+      message:
+        'If this username has a verified recovery email on file, a password reset link has been sent. (Email delivery requires Supabase Auth.)',
     };
+  }, []);
+
+  const setRecoveryEmail = useCallback(
+    async (email: string) => {
+      const eCheck = validateOptionalRecoveryEmail(email);
+      if (!eCheck.valid || !eCheck.normalized) {
+        return { ok: false, message: eCheck.error || 'Enter a valid email address.' };
+      }
+      if (supabase) {
+        const { error } = await supabase.auth.updateUser(
+          { email: eCheck.normalized },
+          { emailRedirectTo: `${window.location.origin}/auth/recovery` }
+        );
+        if (error) return { ok: false, message: error.message };
+        await commitWorkspace((prev) => ({
+          ...prev,
+          profile: {
+            ...prev.profile,
+            recoveryEmail: eCheck.normalized,
+            recoveryEmailVerified: false,
+          },
+        }));
+        return {
+          ok: true,
+          message: `Verification link sent to ${eCheck.normalized}. Click it to verify your recovery email.`,
+        };
+      }
+      await commitWorkspace((prev) => ({
+        ...prev,
+        profile: {
+          ...prev.profile,
+          recoveryEmail: eCheck.normalized,
+          recoveryEmailVerified: false,
+        },
+      }));
+      return {
+        ok: true,
+        message: `Recovery email ${eCheck.normalized} saved locally (email verification requires live Supabase Auth).`,
+      };
+    },
+    [commitWorkspace]
+  );
+
+  const completePasswordRecovery = useCallback(async (newPassword: string) => {
+    const pCheck = validatePasswordStrength(newPassword);
+    if (!pCheck.valid) return { ok: false, message: pCheck.error || 'Invalid password.' };
+
+    if (supabase) {
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) return { ok: false, message: error.message };
+      setPasswordRecoveryMode(false);
+      if (typeof window !== 'undefined') {
+        window.history.replaceState({}, document.title, '/');
+      }
+      return { ok: true, message: 'Password updated! You are signed in securely.' };
+    }
+    setPasswordRecoveryMode(false);
+    return { ok: true, message: 'Password recovery completed.' };
   }, []);
 
   const signOut = useCallback(async () => {
@@ -774,6 +943,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     localStorage.removeItem(ACTIVE_LOCAL_USER_KEY);
     await purgeSessionCachesOnLogout();
+    setPasswordRecoveryMode(false);
     setUserId(null);
     setWorkspace(null);
     setDuoRoom(null);
@@ -2520,6 +2690,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     authMode,
     authCallbackError,
     clearAuthCallbackError: () => setAuthCallbackError(null),
+    passwordRecoveryMode,
     isOnline,
     isLoading,
     userId,
@@ -2538,8 +2709,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     pendingSyncCount,
     signUp,
     signIn,
-    signInWithGoogle,
     requestPasswordReset,
+    setRecoveryEmail,
+    completePasswordRecovery,
     signOut,
     deleteAccount,
     exportUserData,

@@ -82,7 +82,9 @@ export interface DuoRoomInfo {
 
 export interface UserProfile {
   id: string;
-  email: string;
+  username: string;
+  recoveryEmail?: string;
+  recoveryEmailVerified?: boolean;
   displayName: string;
   timezone: string; // default 'Asia/Kolkata'
   disciplineWhy: string;

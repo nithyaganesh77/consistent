@@ -35,7 +35,7 @@ To keep the app fully functional offline, testable without paid services, and im
 ### Phase 1 — Foundation
 - Initialize Vite + React + TypeScript + Tailwind CSS + Framer Motion + Lucide + Recharts + Supabase client + `idb`.
 - Author complete PostgreSQL migrations (`supabase/migrations/`) covering all 41 normalized tables, indexes, constraints, RLS policies, transactional RPCs (XP, coins, shop purchase, DUO room creation/join, scoped shared character view), and private storage bucket policies.
-- Implement Authentication (Email/Password, Google OAuth, email verification, password recovery, persistent sessions, secure logout) and multi-step skippable Onboarding (all 10 behavioral questions, 3 priority habit recommendation, character setup, DUO room create/join or Solo mode, `Asia/Kolkata` default timezone).
+- Implement Authentication (unique case-insensitive Username + Password via server-side Supabase Auth mapping, optional verified recovery email, brute-force rate limiting, persistent sessions, secure logout) and multi-step skippable Onboarding (all 10 behavioral questions, 3 priority habit recommendation, character setup, DUO room create/join or Solo mode, `Asia/Kolkata` default timezone).
 - Implement Profile & Private DUO Room management (expiring 8-char secure invite codes, 2-member room cap, granular sharing opt-ins, leave room without losing personal progress).
 
 ### Phase 2 — Core Consistency Features

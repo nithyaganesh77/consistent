@@ -12,10 +12,13 @@ const DB_VERSION = 1;
 
 export interface LocalAccountRecord {
   id: string;
-  email: string;
+  username: string;
+  usernameNormalized: string;
+  passwordSalt: string;
   passwordHash: string;
   displayName: string;
-  emailVerified: boolean;
+  recoveryEmail?: string;
+  recoveryEmailVerified: boolean;
   createdAt: string;
 }
 
@@ -53,15 +56,48 @@ function getDb(): Promise<IDBPDatabase> {
   return dbPromise;
 }
 
-export async function hashSecret(input: string): Promise<string> {
+export function generateSaltHex(bytesLen = 16): string {
+  const bytes = new Uint8Array(bytesLen);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytesLen; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function hashSecret(input: string, salt = ''): Promise<string> {
   if (typeof crypto !== 'undefined' && crypto.subtle) {
-    const encoded = new TextEncoder().encode(input);
-    const digest = await crypto.subtle.digest('SHA-256', encoded);
+    const enc = new TextEncoder();
+    // Use PBKDF2 when a per-account salt is provided so local offline credentials are salted & stretched
+    if (salt) {
+      try {
+        const keyMaterial = await crypto.subtle.importKey('raw', enc.encode(input), 'PBKDF2', false, ['deriveBits']);
+        const bits = await crypto.subtle.deriveBits(
+          {
+            name: 'PBKDF2',
+            salt: enc.encode(salt),
+            iterations: 100_000,
+            hash: 'SHA-256',
+          },
+          keyMaterial,
+          256
+        );
+        return Array.from(new Uint8Array(bits))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+      } catch {
+        // Fallback to salted SHA-256 if test runtime lacks PBKDF2
+      }
+    }
+    const digest = await crypto.subtle.digest('SHA-256', enc.encode(`${salt}:${input}`));
     return Array.from(new Uint8Array(digest))
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
   }
-  return btoa(input);
+  return btoa(`${salt}:${input}`);
 }
 
 // Local Offline-First Accounts (strictly per-user isolated in IndexedDB)

@@ -60,7 +60,7 @@ try {
     process.exit(1);
   }
   const authJson = await authRes.json();
-  console.log(`✅ Supabase Auth connected (Email provider: ${authJson?.external?.email ? 'enabled' : 'check settings'}, Google OAuth: ${authJson?.external?.google ? 'enabled' : 'not yet enabled'})`);
+  console.log(`✅ Supabase Auth connected (Password auth backend: ${authJson?.external?.email ? 'enabled' : 'check settings'})`);
 } catch (err) {
   console.error('❌ Auth check failed:', err.message);
   process.exit(1);

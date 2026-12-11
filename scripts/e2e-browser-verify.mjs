@@ -140,12 +140,15 @@ async function main() {
       }
     });
 
-    // 2. Auth & Onboarding Flow (User A)
-    await runCheck('Account A signup & onboarding complete cleanly on mobile (390x844)', async () => {
+    // 2. Auth & Onboarding Flow (User A — Username + Password only, zero Google OAuth)
+    await runCheck('Account A username+password signup & onboarding complete cleanly on mobile (390x844)', async () => {
       await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+      const googleBtnCount = await page.getByRole('button', { name: /Google/i }).count();
+      if (googleBtnCount > 0) throw new Error('Google OAuth button still present on AuthPage!');
+
       await page.getByLabel(/Your Name/i).fill('Aarav');
-      await page.getByLabel(/Email Address/i).fill('aarav.browser@duo.test');
-      await page.getByLabel(/Password/i).fill('StrongPass123!');
+      await page.getByLabel(/Username/i).fill('Aarav_Chrome');
+      await page.locator('#auth-pass').fill('StrongPass123!');
       await clickVisibleButton(page, /Start My Journey/i);
 
       await clickVisibleButton(page, /Skip optional questions/i);
@@ -153,7 +156,7 @@ async function main() {
 
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       if (overflow > 4) throw new Error(`Mobile horizontal overflow detected: +${overflow}px`);
-      return `Dashboard rendered; horizontal overflow=${overflow}px`;
+      return `Username signup + Dashboard rendered (0 Google buttons); horizontal overflow=${overflow}px`;
     });
 
     // 3. Habit Completion, Achievement Modal, Reload Persistence & Undo
@@ -298,10 +301,17 @@ async function main() {
       await clickVisibleButton(page, /Secure Logout/i);
       await page.getByLabel(/Your Name/i).waitFor({ state: 'visible', timeout: 10000 });
 
-      // Sign up Account B (Priya) in the same browser
+      // Case-insensitive duplicate username must be rejected
+      await page.getByLabel(/Your Name/i).fill('Duplicate');
+      await page.getByLabel(/Username/i).fill('aarav_chrome');
+      await page.locator('#auth-pass').fill('PriyaStrong!456');
+      await clickVisibleButton(page, /Start My Journey/i);
+      await page.getByText(/already taken/i).waitFor({ state: 'visible', timeout: 6000 });
+
+      // Sign up Account B (Priya) with unique username in the same browser
       await page.getByLabel(/Your Name/i).fill('Priya');
-      await page.getByLabel(/Email Address/i).fill('priya.browser@duo.test');
-      await page.getByLabel(/Password/i).fill('PriyaStrong!456');
+      await page.getByLabel(/Username/i).fill('Priya_Chrome');
+      await page.locator('#auth-pass').fill('PriyaStrong!456');
       await clickVisibleButton(page, /Start My Journey/i);
       await clickVisibleButton(page, /Skip optional questions/i);
       await page.getByText(/Poster of the Day/i).first().waitFor({ state: 'visible', timeout: 10000 });

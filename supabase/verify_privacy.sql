@@ -1,6 +1,6 @@
 -- ============================================================================
 -- DUO — Rise Together: Post-Migration Privacy & RLS Audit Script (Read-Only)
--- Run manually in Supabase SQL Editor AFTER applying 0001, 0002, and 0003.
+-- Run manually in Supabase SQL Editor AFTER applying 0001 through 0005.
 -- ============================================================================
 
 -- 1. Confirm EVERY table in public has RLS enabled AND forced
@@ -13,6 +13,12 @@ SELECT
 FROM pg_tables
 WHERE schemaname = 'public'
 ORDER BY tablename;
+
+-- 1b. Confirm server-only auth mapping & rate-limit tables have ZERO client policies
+SELECT tablename, policyname, roles
+FROM pg_policies
+WHERE schemaname = 'public'
+  AND tablename IN ('user_auth_identities', 'auth_login_attempts', 'invite_redemption_attempts');
 
 -- 2. Confirm private-user-media bucket is strictly private (public = false)
 SELECT id, name, public, file_size_limit, allowed_mime_types

@@ -39,19 +39,21 @@ supabase secrets set \
 ## 4. Supabase Configuration & Promotion Gate
 Before promoting DUO from a **Preview Deployment** to real-user **Production**:
 1. Confirm `VITE_SUPABASE_URL` resolves cleanly via `npm run verify:supabase`.
-2. Review and apply all four SQL migrations in exact order inside your DUO Supabase project:
+2. Review and apply all five SQL migrations in exact order inside your DUO Supabase project:
    - `supabase/migrations/0001_initial_schema.sql`
    - `supabase/migrations/0002_rls_and_rpcs.sql`
    - `supabase/migrations/0003_storage_and_cron.sql`
    - `supabase/migrations/0004_remediation_hardening_and_scheduler.sql`
-3. Run `supabase/verify_privacy.sql` to verify RLS is enabled & forced on all 43 tables, `private-user-media` is `public = false`, and Realtime only publishes `duo_public_cards`.
-4. Deploy Edge Functions (`send-push-notifications`, `export-user-data`, `delete-user-account`, `resolve-pinterest-url`).
+   - `supabase/migrations/0005_username_auth.sql`
+3. Run `supabase/verify_privacy.sql` to verify RLS is enabled & forced on all 45 tables, zero client policies exist on `user_auth_identities`/`auth_login_attempts`/`invite_redemption_attempts`, `private-user-media` is `public = false`, and Realtime only publishes `duo_public_cards`.
+4. Deploy Edge Functions (`username-auth`, `send-push-notifications`, `export-user-data`, `delete-user-account`, `resolve-pinterest-url`).
 5. In **Supabase Dashboard → Authentication → URL Configuration**, set:
    - **Site URL:** `https://<your-project>.pages.dev`
    - **Redirect URLs:**
      - `https://<your-project>.pages.dev/**`
      - `https://*.<your-project>.pages.dev/**` (for Cloudflare preview branches)
      - `http://localhost:5173/**` (local dev)
+   *(No external Google/third-party OAuth configuration is needed — DUO uses username + password auth exclusively.)*
 
 ## 5. GitHub + Cloudflare Pages Integration
 - Connect the private `DUO` GitHub repository in **Cloudflare Dashboard → Workers & Pages → Create → Pages → Connect to Git**.
