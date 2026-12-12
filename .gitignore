@@ -14,3 +14,18 @@ supabase/.temp
 coverage
 playwright-report
 test-results
+
+# Android build outputs & signing secrets (NEVER commit keystores or passwords)
+*.jks
+*.keystore
+*.p12
+android/keystore.properties
+android/local.properties
+android/.gradle/
+android/.idea/
+android/build/
+android/app/build/
+android/capacitor-cordova-android-plugins/
+android/app/src/main/assets/public/
+release-apks/
+scripts/.tmp-*

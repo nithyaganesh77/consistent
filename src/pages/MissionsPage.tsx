@@ -31,6 +31,7 @@ import { CharacterRenderer } from '@/components/character/CharacterRenderer';
 import { ambientAudio } from '@/lib/ambientAudio';
 import { compressImageFile } from '@/lib/imageCompress';
 import { dataUrlToBlob, uploadMediaWithFallback } from '@/lib/storage';
+import { DEFAULT_AI_PREFERENCES, queryNativeFocusDistractions } from '@/lib/nativeAndroid';
 import { shiftDateString, timeToMinutes } from '@/lib/timezone';
 import type { HabitDifficulty, HabitFrequency, HabitType, RoutineSlot } from '@/types/domain';
 
@@ -106,6 +107,16 @@ function MissionsPageInner({
   const [displaySec, setDisplaySec] = useState(25 * 60);
   const [sessionStartIso, setSessionStartIso] = useState<string | null>(null);
   const [soundMode, setSoundMode] = useState<'off' | 'rain' | 'brown' | 'zen'>('off');
+  const [intendedTask, setIntendedTask] = useState('');
+  const [manualNonPhoneInterruptions, setManualNonPhoneInterruptions] = useState(0);
+  const [lastFocusSummary, setLastFocusSummary] = useState<{
+    plannedMinutes: number;
+    observedMinutes: number | null;
+    openings: number | null;
+    manualInterruptions: number;
+    consistencyScore: number;
+    recommendation: string;
+  } | null>(null);
 
   // Challenge custom form
   const [customChName, setCustomChName] = useState('');
@@ -122,15 +133,66 @@ function MissionsPageInner({
         setIsRunning(false);
         setEndTimestamp(null);
         const planned = focusMode === 'pomodoro_25' ? 25 : focusMode === 'deep_50' ? 50 : customMins;
-        void recordFocusSession({
-          habitId: linkedHabitId || undefined,
-          mode: focusMode,
-          plannedMinutes: planned,
-          actualMinutes: planned,
-          startedAt: sessionStartIso || new Date(Date.now() - planned * 60000).toISOString(),
-          endedAt: new Date().toISOString(),
-          completed: true,
-        });
+        const startIso = sessionStartIso || new Date(Date.now() - planned * 60000).toISOString();
+        const endIso = new Date().toISOString();
+        const startMs = new Date(startIso).getTime();
+        const endMs = new Date(endIso).getTime();
+        const aiPrefs = workspace.aiPreferences ?? DEFAULT_AI_PREFERENCES;
+
+        void (async () => {
+          const nativeDist = aiPrefs.distractionTrackingEnabled
+            ? await queryNativeFocusDistractions({
+                startMs,
+                endMs,
+                distractingApps: aiPrefs.distractingApps,
+              })
+            : { available: false, observedMinutes: 0, openings: 0, topApp: null };
+
+          const obsMins = nativeDist.available ? nativeDist.observedMinutes : undefined;
+          const obsOpens = nativeDist.available ? nativeDist.openings : undefined;
+          const totalInterruptions = (obsOpens ?? 0) + manualNonPhoneInterruptions;
+          const consistencyScore = Math.max(
+            20,
+            Math.min(100, Math.round(100 - (obsMins ?? 0) * 2 - totalInterruptions * 7))
+          );
+          const recommendation =
+            totalInterruptions >= 4 || (obsMins ?? 0) >= 8
+              ? 'Multiple interruptions occurred — try a shorter 25-minute session next time.'
+              : totalInterruptions > 0
+                ? 'Good finish despite brief interruptions — placing your phone out of reach may help.'
+                : 'Clean session completed! Remember that app tracking alone never proves full mental focus — keep honoring real rest.';
+
+          setLastFocusSummary({
+            plannedMinutes: planned,
+            observedMinutes: nativeDist.available ? nativeDist.observedMinutes : null,
+            openings: nativeDist.available ? nativeDist.openings : null,
+            manualInterruptions: manualNonPhoneInterruptions,
+            consistencyScore,
+            recommendation,
+          });
+
+          await recordFocusSession({
+            habitId: linkedHabitId || undefined,
+            mode: focusMode,
+            plannedMinutes: planned,
+            actualMinutes: planned,
+            startedAt: startIso,
+            endedAt: endIso,
+            completed: true,
+            intendedTask: intendedTask.trim() || undefined,
+            observedDistractionMinutes: obsMins,
+            observedDistractionOpenings: obsOpens,
+            manualDistractionsCount: manualNonPhoneInterruptions,
+            consistencyScore,
+            distractionDataSource: nativeDist.available
+              ? 'android_usage_stats'
+              : manualNonPhoneInterruptions > 0
+                ? 'manual_report'
+                : 'unavailable',
+          });
+          setManualNonPhoneInterruptions(0);
+        })();
+
         ambientAudio.stop();
         setSoundMode('off');
       }
@@ -138,7 +200,18 @@ function MissionsPageInner({
     tick();
     const id = window.setInterval(tick, 500);
     return () => window.clearInterval(id);
-  }, [isRunning, endTimestamp, focusMode, customMins, linkedHabitId, sessionStartIso, recordFocusSession]);
+  }, [
+    isRunning,
+    endTimestamp,
+    focusMode,
+    customMins,
+    linkedHabitId,
+    sessionStartIso,
+    recordFocusSession,
+    workspace.aiPreferences,
+    intendedTask,
+    manualNonPhoneInterruptions,
+  ]);
 
   const activeHabits = useMemo(
     () => workspace.habits.filter((h) => !h.archivedAt).sort((a, b) => a.sortOrder - b.sortOrder),
@@ -818,6 +891,60 @@ function MissionsPageInner({
                 </div>
               </div>
             </div>
+
+            {/* Intelligent Focus Context: Intended Task + Manual Non-Phone Interruptions */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-white/10 text-left">
+              <div>
+                <label className="text-xs text-zinc-400">Intended Task for This Session</label>
+                <Input
+                  value={intendedTask}
+                  onChange={(e) => setIntendedTask(e.target.value)}
+                  placeholder="e.g. Finish Chapter 4 algorithms"
+                  className="mt-1 h-10 text-xs"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-zinc-400">Manual Non-Phone Interruptions</label>
+                <div className="mt-1 flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setManualNonPhoneInterruptions((c) => Math.max(0, c - 1))}
+                  >
+                    −
+                  </Button>
+                  <span className="text-sm font-mono font-bold px-2">{manualNonPhoneInterruptions}</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setManualNonPhoneInterruptions((c) => c + 1)}
+                  >
+                    + Log Interruption
+                  </Button>
+                </div>
+              </div>
+            </div>
+
+            {lastFocusSummary && (
+              <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/30 p-4 text-left space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-emerald-300">Post-Session Focus Summary</span>
+                  <Badge tone="emerald">Consistency Score: {lastFocusSummary.consistencyScore}/100</Badge>
+                </div>
+                <div className="text-xs text-zinc-200">
+                  Planned: <strong>{lastFocusSummary.plannedMinutes} min</strong> • Observed distracting app usage:{' '}
+                  <strong>
+                    {lastFocusSummary.observedMinutes !== null
+                      ? `${lastFocusSummary.observedMinutes} min (${lastFocusSummary.openings ?? 0} openings)`
+                      : 'Unavailable on this device'}
+                  </strong>{' '}
+                  • Manual interruptions: <strong>{lastFocusSummary.manualInterruptions}</strong>
+                </div>
+                <div className="text-xs text-zinc-300">{lastFocusSummary.recommendation}</div>
+              </div>
+            )}
 
             {/* Link habit + Ambient Audio */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-white/10 text-left">

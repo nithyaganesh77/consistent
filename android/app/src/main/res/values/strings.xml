@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">DUO — Rise Together</string>
+    <string name="title_activity_main">DUO — Rise Together</string>
+    <string name="package_name">com.duo.risetogether</string>
+    <string name="custom_url_scheme">com.duo.risetogether</string>
+</resources>

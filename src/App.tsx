@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { AppProvider, useApp } from '@/store/AppContext';
 import { AppShell } from '@/components/layout/AppShell';
 import { AuthPage } from '@/pages/AuthPage';
@@ -7,8 +7,10 @@ import { HomePage } from '@/pages/HomePage';
 import { MotivateMeModal } from '@/components/modals/MotivateMeModal';
 import { ProcrastinationRescueModal } from '@/components/modals/ProcrastinationRescueModal';
 import { EveningReflectionModal, MorningRoutineModal } from '@/components/modals/MorningEveningModal';
+import { initNativeAndroidShell } from '@/lib/nativeAndroid';
 
 const MissionsPage = lazy(() => import('@/pages/MissionsPage').then((m) => ({ default: m.MissionsPage })));
+const AiInsightsPage = lazy(() => import('@/pages/AiInsightsPage').then((m) => ({ default: m.AiInsightsPage })));
 const ProgressPage = lazy(() => import('@/pages/ProgressPage').then((m) => ({ default: m.ProgressPage })));
 const MotivationPage = lazy(() => import('@/pages/MotivationPage').then((m) => ({ default: m.MotivationPage })));
 const ProfilePage = lazy(() => import('@/pages/ProfilePage').then((m) => ({ default: m.ProfilePage })));
@@ -22,11 +24,36 @@ function PageLoader() {
 }
 
 function AppContent() {
-  const { isLoading, userId, workspace, activeTab, passwordRecoveryMode } = useApp();
+  const { isLoading, userId, workspace, activeTab, setActiveTab, passwordRecoveryMode } = useApp();
   const [motivateOpen, setMotivateOpen] = useState(false);
   const [rescueOpen, setRescueOpen] = useState(false);
   const [morningOpen, setMorningOpen] = useState(false);
   const [eveningOpen, setEveningOpen] = useState(false);
+
+  // Native Android back button, StatusBar, SplashScreen & deep links
+  useEffect(() => {
+    let cleanup: (() => void) | undefined;
+    void initNativeAndroidShell(
+      () => {
+        if (motivateOpen) { setMotivateOpen(false); return true; }
+        if (rescueOpen) { setRescueOpen(false); return true; }
+        if (morningOpen) { setMorningOpen(false); return true; }
+        if (eveningOpen) { setEveningOpen(false); return true; }
+        if (activeTab !== 'home') { setActiveTab('home'); return true; }
+        return false;
+      },
+      (url) => {
+        if (url.includes('/ai')) setActiveTab('ai');
+        else if (url.includes('/missions')) setActiveTab('missions');
+        else if (url.includes('/motivation')) setActiveTab('motivation');
+        else if (url.includes('/progress')) setActiveTab('progress');
+        else if (url.includes('/profile')) setActiveTab('profile');
+      }
+    ).then((fn) => {
+      cleanup = fn;
+    });
+    return () => { cleanup?.(); };
+  }, [activeTab, setActiveTab, motivateOpen, rescueOpen, morningOpen, eveningOpen]);
 
   if (isLoading) {
     return (
@@ -63,6 +90,7 @@ function AppContent() {
             />
           )}
           {activeTab === 'missions' && <MissionsPage />}
+          {activeTab === 'ai' && <AiInsightsPage />}
           {activeTab === 'progress' && <ProgressPage />}
           {activeTab === 'motivation' && (
             <MotivationPage

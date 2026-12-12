@@ -1,6 +1,10 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import type {
   AchievementDef,
+  AiInterventionOutcome,
+  AiLearningState,
+  AiModelVersionSnapshot,
+  AiPreferences,
   AppNotification,
   ChallengeItem,
   CharacterAnimationState,
@@ -8,6 +12,7 @@ import type {
   CharacterStyle,
   DailyPlan,
   DailyReflection,
+  DistractionDailySummary,
   DuoRoomInfo,
   FocusSession,
   FutureSelfMessage,
@@ -27,6 +32,23 @@ import type {
   VisionBoardItem,
   WakeupLog,
 } from '@/types/domain';
+import {
+  clearAndroidKeystoreOnLogout,
+  clearNativeDistractionCache,
+  DEFAULT_AI_PREFERENCES,
+  fetchNativeDailyDistractionSummary,
+  isNativeAndroid,
+  setNativePeriodicMonitor,
+  syncNativeAndroidReminders,
+} from '@/lib/nativeAndroid';
+import {
+  createInitialBanditState,
+  rollbackBanditModel,
+  selectInterventionAction,
+  updateBanditModel,
+  type BanditSelectionResult,
+} from '@/lib/banditRl';
+import { isWithinQuietHours } from '@/lib/pushNotifications';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import {
   clearOfflineQueueByKey,
@@ -294,6 +316,31 @@ interface AppContextValue {
   dismissNotification: (id: string) => Promise<void>;
   snoozeNotification: (id: string, minutes?: number) => Promise<void>;
   addInAppNotification: (n: Omit<AppNotification, 'id' | 'createdAt'>) => Promise<void>;
+
+  // AI Coach, Distraction Intelligence & Contextual Bandit Reinforcement Learning
+  updateAiPreferences: (patch: Partial<AiPreferences>) => Promise<void>;
+  refreshDistractionSummary: () => Promise<DistractionDailySummary | null>;
+  recordManualDistractionReport: (entry: {
+    minutes: number;
+    openings: number;
+    appLabel: string;
+    duringFocus?: boolean;
+  }) => Promise<void>;
+  requestBanditRecommendation: () => Promise<BanditSelectionResult | null>;
+  recordBanditFeedback: (
+    decisionId: string,
+    outcome: {
+      habitCompleted?: boolean;
+      focusCompleted?: boolean;
+      minimumStarted?: boolean;
+      comebackCompleted?: boolean;
+      userFeedback?: 'helpful' | 'unhelpful' | 'dismissed' | 'none';
+    }
+  ) => Promise<void>;
+  rollbackAiModel: (versionNumber: number) => Promise<boolean>;
+  resetAiLearningModel: () => Promise<void>;
+  clearDistractionHistory: () => Promise<void>;
+  syncNativeNotifications: () => Promise<{ ok: boolean; scheduledCount: number; message: string }>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -1047,6 +1094,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     localStorage.removeItem(ACTIVE_LOCAL_USER_KEY);
     await purgeSessionCachesOnLogout();
+    await clearAndroidKeystoreOnLogout();
     setPasswordRecoveryMode(false);
     setUserId(null);
     applyWorkspace(null);
@@ -1071,6 +1119,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     localStorage.removeItem(ACTIVE_LOCAL_USER_KEY);
     await purgeSessionCachesOnLogout();
+    await clearAndroidKeystoreOnLogout();
+    await clearNativeDistractionCache();
     setUserId(null);
     applyWorkspace(null);
     setDuoRoom(null);
@@ -2899,6 +2949,452 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [commitWorkspace]
   );
 
+  // ---------------- AI COACH, DISTRACTION INTELLIGENCE & RL ----------------
+  const updateAiPreferences = useCallback(
+    async (patch: Partial<AiPreferences>) => {
+      let merged: AiPreferences | null = null;
+      let uid = userId;
+      await commitWorkspace((prev) => {
+        uid = prev.profile.id;
+        merged = { ...(prev.aiPreferences ?? DEFAULT_AI_PREFERENCES), ...patch };
+        return { ...prev, aiPreferences: merged };
+      });
+      if (merged) {
+        const p = merged as AiPreferences;
+        if (isNativeAndroid()) {
+          void setNativePeriodicMonitor(p.distractionTrackingEnabled, 30);
+        }
+        if (uid) {
+          await queueCloud(
+            'upsert_ai_preferences',
+            {
+              user_id: uid,
+              distraction_tracking_enabled: p.distractionTrackingEnabled,
+              ai_personalization_enabled: p.aiPersonalizationEnabled,
+              cloud_sync_ai_enabled: p.cloudSyncAiEnabled,
+              max_reminders_per_day: p.maxRemindersPerDay,
+              approved_reminder_windows: p.approvedReminderWindows,
+              distracting_apps: p.distractingApps,
+              preferred_motivation_styles: p.preferredMotivationStyles,
+              retention_days: p.retentionDays,
+            },
+            `ai_prefs:${uid}:${Date.now()}`
+          );
+        }
+      }
+      pushToast('AI & Privacy Preferences Saved', 'Your personal coaching settings were updated.', 'purple');
+    },
+    [commitWorkspace, userId, queueCloud, pushToast]
+  );
+
+  const refreshDistractionSummary = useCallback(async (): Promise<DistractionDailySummary | null> => {
+    const ws = workspaceRef.current;
+    if (!ws) return null;
+    const prefs = ws.aiPreferences ?? DEFAULT_AI_PREFERENCES;
+    if (!prefs.distractionTrackingEnabled || !isNativeAndroid()) return null;
+
+    const now = Date.now();
+    const startOfDay = new Date();
+    startOfDay.setHours(0, 0, 0, 0);
+
+    const todayWake = ws.wakeupLogs.find((w) => w.wakeDate === todayDate);
+    const wakeTimeMs = todayWake ? new Date(todayWake.actualCheckinAt).getTime() : undefined;
+    const focusWindows = ws.focusSessions
+      .filter((f) => getLocalDateString(new Date(f.startedAt), ws.profile.timezone || DEFAULT_TIMEZONE) === todayDate)
+      .map((f) => ({
+        startMs: new Date(f.startedAt).getTime(),
+        endMs: f.endedAt ? new Date(f.endedAt).getTime() : new Date(f.startedAt).getTime() + f.actualMinutes * 60_000,
+      }));
+
+    const summary = await fetchNativeDailyDistractionSummary({
+      summaryDate: todayDate,
+      startMs: startOfDay.getTime(),
+      endMs: now,
+      wakeTimeMs,
+      focusWindows,
+      distractingApps: prefs.distractingApps,
+    });
+    if (!summary) return null;
+
+    await commitWorkspace((prev) => {
+      const existing = (prev.distractionSummaries ?? []).filter((s) => s.summaryDate !== summary.summaryDate);
+      return { ...prev, distractionSummaries: [summary, ...existing].slice(0, prefs.retentionDays) };
+    });
+
+    if (prefs.cloudSyncAiEnabled && userId && summary.dataSource !== 'unavailable') {
+      await queueCloud(
+        'upsert_distraction_daily',
+        {
+          user_id: userId,
+          summary_date: summary.summaryDate,
+          total_distraction_minutes: summary.totalDistractionMinutes,
+          distracting_openings: summary.distractingOpenings,
+          app_switches: summary.appSwitches,
+          social_media_minutes: summary.socialMediaMinutes,
+          focus_distraction_openings: summary.focusDistractionOpenings,
+          focus_distraction_minutes: summary.focusDistractionMinutes,
+          first_distraction_after_wake_time: summary.firstDistractionAfterWakeTime ?? null,
+          peak_distraction_hour: summary.peakDistractionHour ?? null,
+          avg_session_minutes: summary.avgSessionMinutes,
+          top_distracting_app: summary.topDistractingApp ?? null,
+          app_breakdown: summary.appBreakdown,
+          data_source: summary.dataSource,
+        },
+        `dist_daily:${summary.summaryDate}:${summary.totalDistractionMinutes}`
+      );
+      if (summary.hourlyBreakdown.length > 0) {
+        await queueCloud(
+          'upsert_distraction_hourly',
+          {
+            rows: summary.hourlyBreakdown.map((h) => ({
+              user_id: userId,
+              summary_date: summary.summaryDate,
+              hour_of_day: h.hourOfDay,
+              distraction_minutes: h.distractionMinutes,
+              openings_count: h.openingsCount,
+              focus_minutes: h.focusMinutes ?? 0,
+            })),
+          },
+          `dist_hourly:${summary.summaryDate}:${summary.hourlyBreakdown.length}`
+        );
+      }
+    }
+    return summary;
+  }, [todayDate, commitWorkspace, userId, queueCloud]);
+
+  const recordManualDistractionReport = useCallback(
+    async (entry: { minutes: number; openings: number; appLabel: string; duringFocus?: boolean }) => {
+      const mins = Math.max(1, Math.min(360, Math.round(entry.minutes)));
+      const opens = Math.max(1, Math.min(100, Math.round(entry.openings)));
+      const label = entry.appLabel.trim() || 'Phone / Social Media';
+      const hr = new Date().getHours();
+      let savedSummary: DistractionDailySummary | null = null;
+      let syncEnabled = false;
+
+      await commitWorkspace((prev) => {
+        const prefs = prev.aiPreferences ?? DEFAULT_AI_PREFERENCES;
+        syncEnabled = prefs.cloudSyncAiEnabled;
+        const existingToday = (prev.distractionSummaries ?? []).find((s) => s.summaryDate === todayDate);
+        const prevApps = existingToday?.appBreakdown ?? [];
+        const pkgKey = `manual.${label.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
+        const existingApp = prevApps.find((a) => a.packageName === pkgKey);
+        const nextApps = existingApp
+          ? prevApps.map((a) =>
+              a.packageName === pkgKey ? { ...a, minutes: a.minutes + mins, openings: a.openings + opens } : a
+            )
+          : [...prevApps, { packageName: pkgKey, appLabel: label, category: 'other', minutes: mins, openings: opens }];
+
+        const prevHours = existingToday?.hourlyBreakdown ?? [];
+        const existingHr = prevHours.find((h) => h.hourOfDay === hr);
+        const nextHours = existingHr
+          ? prevHours.map((h) =>
+              h.hourOfDay === hr
+                ? { ...h, distractionMinutes: h.distractionMinutes + mins, openingsCount: h.openingsCount + opens }
+                : h
+            )
+          : [...prevHours, { hourOfDay: hr, distractionMinutes: mins, openingsCount: opens }];
+
+        const totalMin = (existingToday?.totalDistractionMinutes ?? 0) + mins;
+        const totalOpens = (existingToday?.distractingOpenings ?? 0) + opens;
+        const topApp = nextApps.slice().sort((a, b) => b.minutes - a.minutes)[0]?.appLabel ?? label;
+
+        savedSummary = {
+          summaryDate: todayDate,
+          totalDistractionMinutes: totalMin,
+          distractingOpenings: totalOpens,
+          appSwitches: existingToday?.appSwitches ?? 0,
+          socialMediaMinutes: existingToday?.socialMediaMinutes ?? 0,
+          focusDistractionOpenings: (existingToday?.focusDistractionOpenings ?? 0) + (entry.duringFocus ? opens : 0),
+          focusDistractionMinutes: (existingToday?.focusDistractionMinutes ?? 0) + (entry.duringFocus ? mins : 0),
+          firstDistractionAfterWakeTime: existingToday?.firstDistractionAfterWakeTime ?? null,
+          peakDistractionHour: hr,
+          avgSessionMinutes: Number((totalMin / Math.max(1, totalOpens)).toFixed(1)),
+          topDistractingApp: topApp,
+          appBreakdown: nextApps,
+          hourlyBreakdown: nextHours,
+          dataSource: existingToday?.dataSource === 'android_usage_stats' ? 'android_usage_stats' : 'manual_report',
+          updatedAt: new Date().toISOString(),
+        };
+
+        const others = (prev.distractionSummaries ?? []).filter((s) => s.summaryDate !== todayDate);
+        return { ...prev, distractionSummaries: [savedSummary, ...others].slice(0, prefs.retentionDays) };
+      });
+
+      if (savedSummary && syncEnabled && userId) {
+        const s = savedSummary as DistractionDailySummary;
+        await queueCloud(
+          'upsert_distraction_daily',
+          {
+            user_id: userId,
+            summary_date: s.summaryDate,
+            total_distraction_minutes: s.totalDistractionMinutes,
+            distracting_openings: s.distractingOpenings,
+            app_switches: s.appSwitches,
+            social_media_minutes: s.socialMediaMinutes,
+            focus_distraction_openings: s.focusDistractionOpenings,
+            focus_distraction_minutes: s.focusDistractionMinutes,
+            peak_distraction_hour: s.peakDistractionHour ?? null,
+            avg_session_minutes: s.avgSessionMinutes,
+            top_distracting_app: s.topDistractingApp ?? null,
+            app_breakdown: s.appBreakdown,
+            data_source: s.dataSource,
+          },
+          `dist_manual:${s.summaryDate}:${Date.now()}`
+        );
+      }
+      pushToast('Distraction Logged', `Recorded ${mins}m (${opens} opening${opens === 1 ? '' : 's'}) privately.`);
+    },
+    [todayDate, commitWorkspace, userId, queueCloud, pushToast]
+  );
+
+  const requestBanditRecommendation = useCallback(async (): Promise<BanditSelectionResult | null> => {
+    const ws = workspaceRef.current;
+    if (!ws) return null;
+    const prefs = ws.aiPreferences ?? DEFAULT_AI_PREFERENCES;
+    const tz = ws.profile.timezone || DEFAULT_TIMEZONE;
+    const now = new Date();
+    const hourOfDay = now.getHours();
+    const dayOfWeek = now.getDay();
+    const hhmmNow = `${String(hourOfDay).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const inQuietHours = isWithinQuietHours(
+      hhmmNow,
+      ws.notificationPrefs.quietHoursStart || '23:00',
+      ws.notificationPrefs.quietHoursEnd || '05:30'
+    );
+
+    const activeHabits = ws.habits.filter((h) => !h.archivedAt);
+    const recentLogs = ws.habitLogs.filter((l) => l.status === 'completed' || l.status === 'minimum_completed');
+    const recent7dCompletionRate =
+      activeHabits.length > 0 ? Math.min(1, recentLogs.length / Math.max(1, activeHabits.length * 7)) : 0.5;
+    const todayDist = (ws.distractionSummaries ?? []).find((s) => s.summaryDate === todayDate);
+    const todayFocusMinutes = ws.focusSessions
+      .filter((f) => f.completed && getLocalDateString(new Date(f.startedAt), tz) === todayDate)
+      .reduce((acc, f) => acc + f.actualMinutes, 0);
+    const comebackStats = computeStreaksAndComeback(ws.habits, ws.habitLogs, todayDate, ws.comebackLogs);
+    const latestEnergy = ws.dailyReflections[0]?.energyRating ?? null;
+    const outcomes = ws.aiInterventionOutcomes ?? [];
+    const helpfulCount = outcomes.filter((o) => o.userFeedback === 'helpful' || o.normalizedReward > 0.2).length;
+    const priorHelpfulRate = outcomes.length > 0 ? helpfulCount / outcomes.length : 0.5;
+    const remindersToday = ws.notifications.filter(
+      (n) => getLocalDateString(new Date(n.createdAt), tz) === todayDate
+    ).length;
+
+    const selection = selectInterventionAction(ws.aiLearningState, {
+      hourOfDay,
+      dayOfWeek,
+      recent7dCompletionRate,
+      recentDistractionOpenings: todayDist?.distractingOpenings ?? 0,
+      recentFocusMinutesToday: todayFocusMinutes,
+      missedYesterday: comebackStats.missedConsecutiveDays > 0,
+      energyLevel: latestEnergy,
+      priorHelpfulRate,
+      inQuietHours,
+      remindersSentToday: remindersToday,
+      maxRemindersPerDay: prefs.maxRemindersPerDay,
+      easyModeAlreadyActive: ws.profile.easyModeActive,
+      hasFutureSelfMessages: ws.futureSelfMessages.length > 0,
+      hasCommitments: ws.commitments.length > 0,
+    }, prefs);
+
+    await commitWorkspace((prev) => ({
+      ...prev,
+      aiInterventionEvents: [selection.event, ...(prev.aiInterventionEvents ?? [])].slice(0, 120),
+    }));
+
+    if (prefs.cloudSyncAiEnabled && userId) {
+      await queueCloud(
+        'insert_ai_intervention_event',
+        {
+          user_id: userId,
+          decision_id: selection.event.decisionId,
+          action_id: selection.event.actionId,
+          selection_probability: selection.event.selectionProbability,
+          algorithm: selection.event.algorithm,
+          model_version: selection.event.modelVersion,
+          context_features: selection.event.contextFeatures,
+          context_summary: selection.event.contextSummary,
+          observation_window_minutes: selection.event.observationWindowMinutes,
+          was_exploration: selection.event.wasExploration,
+        },
+        `rl_ev:${selection.event.decisionId}`
+      );
+    }
+
+    return selection;
+  }, [todayDate, commitWorkspace, userId, queueCloud]);
+
+  const recordBanditFeedback = useCallback(
+    async (
+      decisionId: string,
+      outcomeInput: {
+        habitCompleted?: boolean;
+        focusCompleted?: boolean;
+        minimumStarted?: boolean;
+        comebackCompleted?: boolean;
+        userFeedback?: 'helpful' | 'unhelpful' | 'dismissed' | 'none';
+      }
+    ) => {
+      let savedOutcome: AiInterventionOutcome | null = null;
+      let savedState: AiLearningState | null = null;
+      let savedSnapshot: AiModelVersionSnapshot | undefined;
+      let syncEnabled = false;
+
+      await commitWorkspace((prev) => {
+        const prefs = prev.aiPreferences ?? DEFAULT_AI_PREFERENCES;
+        syncEnabled = prefs.cloudSyncAiEnabled;
+        const ev = (prev.aiInterventionEvents ?? []).find((e) => e.decisionId === decisionId);
+        if (!ev) return prev;
+        const { nextState, outcome, duplicateIgnored, newSnapshot } = updateBanditModel(
+          prev.aiLearningState,
+          ev,
+          outcomeInput,
+          prev.aiModelVersions ?? []
+        );
+        if (duplicateIgnored) return prev;
+        savedOutcome = outcome;
+        savedState = nextState;
+        savedSnapshot = newSnapshot;
+        return {
+          ...prev,
+          aiLearningState: nextState,
+          aiInterventionOutcomes: [outcome, ...(prev.aiInterventionOutcomes ?? [])].slice(0, 120),
+          aiModelVersions: newSnapshot
+            ? [newSnapshot, ...(prev.aiModelVersions ?? [])].slice(0, 10)
+            : prev.aiModelVersions ?? [],
+        };
+      });
+
+      if (savedOutcome && savedState && syncEnabled && userId) {
+        const out = savedOutcome as AiInterventionOutcome;
+        const st = savedState as AiLearningState;
+        await Promise.all([
+          queueCloud(
+            'insert_ai_intervention_outcome',
+            {
+              user_id: userId,
+              decision_id: out.decisionId,
+              habit_completed: out.habitCompleted,
+              focus_completed: out.focusCompleted,
+              minimum_started: out.minimumStarted,
+              comeback_completed: out.comebackCompleted,
+              user_feedback: out.userFeedback,
+              raw_reward: out.rawReward,
+              normalized_reward: out.normalizedReward,
+            },
+            `rl_out:${out.decisionId}`
+          ),
+          queueCloud(
+            'upsert_ai_learning_state',
+            {
+              user_id: userId,
+              algorithm: st.algorithm,
+              model_version: st.modelVersion,
+              total_observations: st.totalObservations,
+              parameters: st,
+              last_trained_at: st.lastTrainedAt ?? new Date().toISOString(),
+            },
+            `rl_state:${userId}:${st.totalObservations}`
+          ),
+          ...(savedSnapshot
+            ? [
+                queueCloud(
+                  'upsert_ai_model_version',
+                  {
+                    user_id: userId,
+                    version_number: savedSnapshot.versionNumber,
+                    algorithm: savedSnapshot.algorithm,
+                    total_observations: savedSnapshot.totalObservations,
+                    parameters_snapshot: savedSnapshot.parametersSnapshot,
+                    notes: savedSnapshot.notes,
+                  },
+                  `rl_ver:${userId}:${savedSnapshot.versionNumber}`
+                ),
+              ]
+            : []),
+        ]);
+      }
+
+      if (savedOutcome) {
+        pushToast('AI Coach Updated', 'Thank you — your personal model learned from that outcome.', 'purple');
+      }
+    },
+    [commitWorkspace, userId, queueCloud, pushToast]
+  );
+
+  const rollbackAiModel = useCallback(
+    async (versionNumber: number): Promise<boolean> => {
+      let restored: AiLearningState | null = null;
+      await commitWorkspace((prev) => {
+        const next = rollbackBanditModel(prev.aiModelVersions ?? [], versionNumber);
+        if (!next) return prev;
+        restored = next;
+        return { ...prev, aiLearningState: next };
+      });
+      if (restored) {
+        pushToast('Model Rolled Back', `Restored AI coach parameters to version v${versionNumber}.`, 'purple');
+        return true;
+      }
+      return false;
+    },
+    [commitWorkspace, pushToast]
+  );
+
+  const resetAiLearningModel = useCallback(async () => {
+    const fresh = createInitialBanditState();
+    await commitWorkspace((prev) => ({
+      ...prev,
+      aiLearningState: fresh,
+      aiInterventionEvents: [],
+      aiInterventionOutcomes: [],
+      aiModelVersions: [],
+    }));
+    if (userId) {
+      await queueCloud(
+        'clear_ai_and_distraction_data',
+        { clearDistractions: false, resetModel: true },
+        `ai_reset:${userId}:${Date.now()}`
+      );
+    }
+    pushToast('AI Learning Reset', 'Your personal contextual bandit has returned to a fresh cold-start state.', 'amber');
+  }, [commitWorkspace, userId, queueCloud, pushToast]);
+
+  const clearDistractionHistory = useCallback(async () => {
+    await clearNativeDistractionCache();
+    await commitWorkspace((prev) => ({
+      ...prev,
+      distractionSummaries: [],
+    }));
+    if (userId) {
+      await queueCloud(
+        'clear_ai_and_distraction_data',
+        { clearDistractions: true, resetModel: false },
+        `dist_clear:${userId}:${Date.now()}`
+      );
+    }
+    pushToast('Distraction History Cleared', 'All local and synced distraction summaries were deleted.', 'rose');
+  }, [commitWorkspace, userId, queueCloud, pushToast]);
+
+  const syncNativeNotifications = useCallback(async () => {
+    const ws = workspaceRef.current;
+    if (!ws) return { ok: false, scheduledCount: 0, message: 'Sign in first.' };
+    const maxPerDay = ws.aiPreferences?.maxRemindersPerDay ?? 5;
+    const res = await syncNativeAndroidReminders(ws.notificationPrefs, ws.habits, maxPerDay);
+    if (res.ok && userId && isNativeAndroid()) {
+      await queueCloud(
+        'upsert_device_notif_reg',
+        {
+          user_id: userId,
+          device_id: 'android_primary',
+          platform: 'android_local',
+          channel_enabled: ws.notificationPrefs.enabled,
+          last_seen_at: new Date().toISOString(),
+        },
+        `dev_notif:${userId}:android_local`
+      );
+    }
+    return res;
+  }, [userId, queueCloud]);
+
   const value: AppContextValue = {
     authMode,
     authCallbackError,
@@ -2982,6 +3478,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     dismissNotification,
     snoozeNotification,
     addInAppNotification,
+    updateAiPreferences,
+    refreshDistractionSummary,
+    recordManualDistractionReport,
+    requestBanditRecommendation,
+    recordBanditFeedback,
+    rollbackAiModel,
+    resetAiLearningModel,
+    clearDistractionHistory,
+    syncNativeNotifications,
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

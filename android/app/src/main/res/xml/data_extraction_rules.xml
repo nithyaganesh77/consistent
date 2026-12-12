@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <!-- Exclude private local behavioral logs and encrypted auth keys from cloud/device backup -->
+    <cloud-backup>
+        <exclude domain="sharedpref" path="duo_secure_keystore_prefs.xml" />
+        <exclude domain="sharedpref" path="duo_distraction_cache.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="duo_secure_keystore_prefs.xml" />
+    </device-transfer>
+</data-extraction-rules>

@@ -29,6 +29,7 @@ import {
   subscribeToWebPush,
   triggerLocalNotificationPreview,
 } from '@/lib/pushNotifications';
+import { isNativeAndroid, sendNativeTestNotification } from '@/lib/nativeAndroid';
 import type { CharacterCustomization } from '@/types/domain';
 
 type ProfileSubTab = 'character' | 'shop' | 'duo' | 'settings';
@@ -69,6 +70,7 @@ export function ProfilePage() {
     signOut,
     deleteAccount,
     addInAppNotification,
+    syncNativeNotifications,
     pushToast,
   } = useApp();
 
@@ -717,20 +719,37 @@ export function ProfilePage() {
             </div>
 
             <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                onClick={async () => {
-                  const res = await subscribeToWebPush(profile.id);
-                  pushToast(res.ok ? 'Notifications Updated' : 'Notification Notice', res.message, res.ok ? 'emerald' : 'amber');
-                }}
-              >
-                Enable Push Notifications
-              </Button>
+              {isNativeAndroid() ? (
+                <Button
+                  size="sm"
+                  onClick={async () => {
+                    const res = await syncNativeNotifications();
+                    pushToast(res.ok ? 'Android Reminders Synced' : 'Android Notification Notice', res.message, res.ok ? 'emerald' : 'amber');
+                  }}
+                >
+                  Sync Native Android Reminders
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  onClick={async () => {
+                    const res = await subscribeToWebPush(profile.id);
+                    pushToast(res.ok ? 'Notifications Updated' : 'Notification Notice', res.message, res.ok ? 'emerald' : 'amber');
+                  }}
+                >
+                  Enable Push Notifications
+                </Button>
+              )}
               <Button
                 size="sm"
                 variant="secondary"
                 onClick={async () => {
                   const msg = 'Just five minutes. Your next mission is waiting.';
+                  if (isNativeAndroid()) {
+                    const nativeRes = await sendNativeTestNotification();
+                    pushToast(nativeRes.ok ? 'Native Android Alert Sent!' : 'Notification Notice', nativeRes.message, nativeRes.ok ? 'emerald' : 'amber');
+                    return;
+                  }
                   const serverRes = await sendServerTestPush();
                   if (!serverRes.ok) {
                     triggerLocalNotificationPreview('DUO — Rise Together', msg);

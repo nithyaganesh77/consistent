@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   Home,
   Target,
+  Brain,
   BarChart3,
   Flame,
   User,
@@ -21,6 +22,7 @@ import { Button } from '@/components/ui/Primitives';
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'home', label: 'Home', icon: Home },
   { id: 'missions', label: 'Missions', icon: Target },
+  { id: 'ai', label: 'AI Insights', icon: Brain },
   { id: 'progress', label: 'Progress', icon: BarChart3 },
   { id: 'motivation', label: 'Motivation', icon: Flame },
   { id: 'profile', label: 'Profile', icon: User },
@@ -144,7 +146,7 @@ export function AppShell({
         aria-label="Mobile navigation"
         className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-white/10 bg-[#0b0b0f]/95 light:bg-white/95 backdrop-blur-xl pb-[env(safe-area-inset-bottom)]"
       >
-        <div className="grid grid-cols-5 h-16 max-w-lg mx-auto">
+        <div className="grid grid-cols-6 h-16 max-w-lg mx-auto">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;

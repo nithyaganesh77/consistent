@@ -448,7 +448,17 @@ async function main() {
           throw new Error(`Private Vault signed image did not load: ${JSON.stringify(imgDebug)}`);
         }
 
-        return `Second clean device synced habit completion, XP/First Step achievement, and private signed Storage photo`;
+        // Verify AI Insights tab, Contextual Bandit RL feedback & Distraction unavailability honesty
+        await clickVisibleButton(pageA, /^AI Insights$/);
+        await pageA.getByText(/AI Insights & Coach/i).first().waitFor({ state: 'visible', timeout: 10000 });
+        await clickVisibleButton(pageA, /Ask Coach for Next Action/i);
+        await clickVisibleButton(pageA, /Helpful \(\+2\)/i);
+        await clickVisibleButton(pageA, /^Distractions$/i);
+        await pageA.getByText(/Unavailable/i).first().waitFor({ state: 'visible', timeout: 8000 });
+        await clickVisibleButton(pageA, /^Reports$/i);
+        await pageA.getByText(/Daily Personalized Report/i).first().waitFor({ state: 'visible', timeout: 8000 });
+
+        return `Second clean device synced habit completion, XP/First Step achievement, signed photo, and live AI Coach/RL feedback`;
       } finally {
         await device2Ctx.close();
       }
@@ -505,7 +515,17 @@ async function main() {
         // Direct API RLS & Storage isolation test using Beta's live JWT and Anon key
         const betaAuth = await loginApi(betaUser, betaPass);
         const betaJwt = betaAuth.session.access_token;
-        for (const table of ['habits', 'habit_logs', 'motivation_items', 'xp_transactions', 'user_achievements']) {
+        for (const table of [
+          'habits',
+          'habit_logs',
+          'motivation_items',
+          'xp_transactions',
+          'user_achievements',
+          'ai_preferences',
+          'distraction_daily_summaries',
+          'ai_learning_state',
+          'ai_intervention_events',
+        ]) {
           const r = await fetch(`${SUPABASE_URL}/rest/v1/${table}?user_id=eq.${alphaUserId}&select=*`, {
             headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${betaJwt}` },
           });
@@ -538,7 +558,7 @@ async function main() {
             throw new Error('STORAGE VIOLATION: Account B generated signed URL for Alpha private media!');
           }
         }
-        return `Beta joined room (${inviteCode.slice(0, 6)}...), 0 UI leaks, 0 rows across 5 RLS tables, and partner storage sign blocked`;
+        return `Beta joined room (${inviteCode.slice(0, 6)}...), 0 UI leaks, 0 rows across 9 RLS tables (incl. AI/RL), and partner storage sign blocked`;
       } finally {
         await betaCtx.close();
       }

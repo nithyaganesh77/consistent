@@ -1,7 +1,10 @@
 // Supabase Edge Function: send-push-notifications
 // Supports two secure modes:
-//   1. Scheduled Cron (header x-cron-secret): runs enqueue_due_notifications_tx() then dispatches pending Web Push.
-//   2. Authenticated User Test Push (Authorization: Bearer <jwt>, body { action: "test_push" }): sends 1 test push to caller's own active subscriptions.
+//   1. Scheduled Cron (header x-cron-secret): runs enqueue_due_notifications_tx(), atomically claims
+//      due notifications via claim_due_notifications_tx() (FOR UPDATE SKIP LOCKED), dispatches Web Push,
+//      and records a run log in notification_dispatch_runs.
+//   2. Authenticated User Test Push (Authorization: Bearer <jwt>, body { action: "test_push" }):
+//      sends 1 test push to caller's own active subscriptions.
 // NEVER sends friend activity notifications.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.4';
@@ -91,47 +94,61 @@ Deno.serve(async (req) => {
     return Response.json({ ok: delivered > 0, delivered }, { headers: corsHeaders });
   }
 
-  // Mode 1: Scheduled Cron Enqueue + Dispatch
+  // Mode 1: Scheduled Cron Enqueue + Atomic Claim + Dispatch
   const providedSecret = req.headers.get('x-cron-secret') ?? '';
   if (!CRON_SECRET || providedSecret !== CRON_SECRET) {
     return new Response('Unauthorized', { status: 401, headers: corsHeaders });
   }
 
+  const runId = crypto.randomUUID();
+  const triggerSource = typeof body?.source === 'string' ? body.source.slice(0, 60) : 'cron';
+
   // Step 1: Enqueue due reminders across all enabled users in their local timezones
   const { data: enqueuedCount } = await admin.rpc('enqueue_due_notifications_tx');
 
-  // Step 2: Dispatch pending notifications
-  const nowIso = new Date().toISOString();
-  const { data: pending, error } = await admin
-    .from('notifications')
-    .select('*')
-    .eq('status', 'pending')
-    .lte('scheduled_for', nowIso)
-    .lt('retry_count', 3)
-    .limit(50);
+  // Step 2: Atomically claim due pending notifications (FOR UPDATE SKIP LOCKED prevents duplicate sends)
+  const { data: claimed, error: claimErr } = await admin.rpc('claim_due_notifications_tx', {
+    p_batch_size: 50,
+    p_run_id: runId,
+  });
 
-  if (error) {
-    return Response.json({ error: error.message }, { status: 500, headers: corsHeaders });
+  if (claimErr) {
+    await admin.from('notification_dispatch_runs').insert({
+      id: runId,
+      trigger_source: triggerSource,
+      enqueued_count: Number(enqueuedCount ?? 0),
+      http_status: 500,
+      notes: claimErr.message.slice(0, 200),
+    });
+    return Response.json({ error: claimErr.message }, { status: 500, headers: corsHeaders });
   }
 
+  const batch = Array.isArray(claimed) ? claimed : [];
   let sentCount = 0;
+  let failedCount = 0;
   let skippedQuiet = 0;
   let cleanedExpired = 0;
 
-  for (const notif of pending ?? []) {
+  for (const notif of batch) {
     if (String(notif.category).includes('friend_activity')) {
-      await admin.from('notifications').update({ status: 'dismissed' }).eq('id', notif.id);
+      await admin.from('notifications').update({ status: 'dismissed', claimed_at: null }).eq('id', notif.id);
       continue;
     }
 
-    const [{ data: profile }, { data: prefs }, { data: subs }] = await Promise.all([
+    const [{ data: profile }, { data: prefs }, { data: subs }, { data: nativeRegs }] = await Promise.all([
       admin.from('profiles').select('timezone').eq('id', notif.user_id).single(),
       admin.from('notification_preferences').select('*').eq('user_id', notif.user_id).single(),
       admin.from('push_subscriptions').select('*').eq('user_id', notif.user_id).eq('is_active', true),
+      admin
+        .from('device_notification_registrations')
+        .select('platform, channel_enabled')
+        .eq('user_id', notif.user_id)
+        .eq('platform', 'android_local')
+        .eq('channel_enabled', true),
     ]);
 
     if (!prefs?.enabled) {
-      await admin.from('notifications').update({ status: 'dismissed' }).eq('id', notif.id);
+      await admin.from('notifications').update({ status: 'dismissed', claimed_at: null }).eq('id', notif.id);
       continue;
     }
 
@@ -149,10 +166,26 @@ Deno.serve(async (req) => {
       isWithinQuietHours(localTime, prefs.quiet_hours_start.slice(0, 5), prefs.quiet_hours_end.slice(0, 5))
     ) {
       skippedQuiet++;
+      // Release lock back to pending until quiet hours end
+      await admin
+        .from('notifications')
+        .update({ status: 'pending', claimed_at: null })
+        .eq('id', notif.id);
+      continue;
+    }
+
+    // Avoid duplicate notifications if user has active native Android local schedules & no web push subs
+    if ((!subs || subs.length === 0) && nativeRegs && nativeRegs.length > 0) {
+      await admin
+        .from('notifications')
+        .update({ status: 'sent', sent_at: new Date().toISOString(), last_dispatch_error: 'Handled by Android native local schedule' })
+        .eq('id', notif.id);
+      sentCount++;
       continue;
     }
 
     let delivered = false;
+    let lastError = '';
     for (const sub of subs ?? []) {
       try {
         await webpush.sendNotification(
@@ -168,6 +201,7 @@ Deno.serve(async (req) => {
         delivered = true;
       } catch (pushErr: unknown) {
         const statusCode = (pushErr as { statusCode?: number })?.statusCode;
+        lastError = `Push HTTP ${statusCode ?? 'err'}`;
         if (statusCode === 404 || statusCode === 410) {
           await admin
             .from('push_subscriptions')
@@ -180,24 +214,46 @@ Deno.serve(async (req) => {
 
     if (delivered) {
       sentCount++;
-      await admin.from('notifications').update({ status: 'sent', sent_at: new Date().toISOString() }).eq('id', notif.id);
+      await admin
+        .from('notifications')
+        .update({ status: 'sent', sent_at: new Date().toISOString(), last_dispatch_error: null })
+        .eq('id', notif.id);
     } else {
+      const nextRetry = (notif.retry_count ?? 0) + 1;
+      const exhausted = nextRetry >= 3;
+      if (exhausted) failedCount++;
       await admin
         .from('notifications')
         .update({
-          retry_count: (notif.retry_count ?? 0) + 1,
-          status: (notif.retry_count ?? 0) + 1 >= 3 ? 'failed' : 'pending',
+          retry_count: nextRetry,
+          status: exhausted ? 'failed' : 'pending',
+          claimed_at: null,
+          last_dispatch_error: lastError || 'No active push subscription',
         })
         .eq('id', notif.id);
     }
   }
 
+  await admin.from('notification_dispatch_runs').insert({
+    id: runId,
+    trigger_source: triggerSource,
+    enqueued_count: Number(enqueuedCount ?? 0),
+    claimed_count: batch.length,
+    dispatched_count: sentCount,
+    failed_count: failedCount,
+    skipped_quiet_count: skippedQuiet,
+    http_status: 200,
+    notes: `cleanedExpired=${cleanedExpired}`,
+  });
+
   return Response.json(
     {
       ok: true,
+      runId,
       enqueuedCount: enqueuedCount ?? 0,
-      processed: (pending ?? []).length,
+      claimedCount: batch.length,
       sentCount,
+      failedCount,
       skippedQuiet,
       cleanedExpired,
     },

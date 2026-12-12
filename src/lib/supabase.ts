@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { createAndroidKeystoreAuthStorage, isNativeAndroid } from '@/lib/nativeAndroid';
 
 const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
 // Supports both Supabase's new publishable key (sb_publishable_...) and legacy anon JWT key
@@ -21,6 +22,7 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
         persistSession: true,
         autoRefreshToken: true,
         detectSessionInUrl: true,
+        ...(isNativeAndroid() ? { storage: createAndroidKeystoreAuthStorage() } : {}),
       },
     })
   : null;

@@ -3,7 +3,14 @@ import { deletePrivateMedia, getExpiringSignedMediaUrl } from '@/lib/storage';
 import { clearOfflineQueueItem, enqueueOfflineAction, getOfflineQueue } from '@/lib/offlineDb';
 import { INITIAL_PINTEREST_BOARDS } from '@/data/posterCategories';
 import { DEFAULT_TIMEZONE } from '@/lib/timezone';
+import { DEFAULT_AI_PREFERENCES } from '@/lib/nativeAndroid';
+import { normalizeBanditState } from '@/lib/banditRl';
 import type {
+  AiInterventionEvent,
+  AiInterventionOutcome,
+  AiLearningState,
+  AiModelVersionSnapshot,
+  AiPreferences,
   AppNotification,
   ChallengeItem,
   CharacterCustomization,
@@ -11,6 +18,7 @@ import type {
   ComebackLog,
   DailyPlan,
   DailyReflection,
+  DistractionDailySummary,
   EvolutionStage,
   FocusSession,
   FutureSelfMessage,
@@ -29,6 +37,7 @@ import type {
   PinterestPinItem,
   PosterHistoryEntry,
   RoutineSlot,
+  TrackedDistractionApp,
   UserWorkspaceData,
   VisionBoardItem,
   VisionBoardMilestone,
@@ -573,7 +582,140 @@ export async function hydrateWorkspaceFromSupabase(
       },
     },
     notifications,
+    ...(await hydrateOptionalAiTables(userId)),
   };
+}
+
+async function hydrateOptionalAiTables(userId: string): Promise<{
+  aiPreferences: AiPreferences;
+  distractionSummaries: DistractionDailySummary[];
+  aiInterventionEvents: AiInterventionEvent[];
+  aiInterventionOutcomes: AiInterventionOutcome[];
+  aiLearningState: AiLearningState;
+  aiModelVersions: AiModelVersionSnapshot[];
+}> {
+  const fallback = {
+    aiPreferences: { ...DEFAULT_AI_PREFERENCES },
+    distractionSummaries: [] as DistractionDailySummary[],
+    aiInterventionEvents: [] as AiInterventionEvent[],
+    aiInterventionOutcomes: [] as AiInterventionOutcome[],
+    aiLearningState: normalizeBanditState(null),
+    aiModelVersions: [] as AiModelVersionSnapshot[],
+  };
+  if (!supabase) return fallback;
+
+  try {
+    const [aiPrefR, distDayR, distHrR, evR, outR, learnR, verR] = await Promise.all([
+      supabase.from('ai_preferences').select('*').eq('user_id', userId).maybeSingle(),
+      supabase.from('distraction_daily_summaries').select('*').eq('user_id', userId).order('summary_date', { ascending: false }).limit(90),
+      supabase.from('distraction_hourly_summaries').select('*').eq('user_id', userId).order('summary_date', { ascending: false }).limit(168),
+      supabase.from('ai_intervention_events').select('*').eq('user_id', userId).order('created_at', { ascending: false }).limit(120),
+      supabase.from('ai_intervention_outcomes').select('*').eq('user_id', userId).order('observed_at', { ascending: false }).limit(120),
+      supabase.from('ai_learning_state').select('*').eq('user_id', userId).maybeSingle(),
+      supabase.from('ai_model_versions').select('*').eq('user_id', userId).order('version_number', { ascending: false }).limit(10),
+    ]);
+
+    const ap = (aiPrefR.data as AnyRow | null) ?? null;
+    const aiPreferences: AiPreferences = ap
+      ? {
+          distractionTrackingEnabled: Boolean(ap.distraction_tracking_enabled),
+          aiPersonalizationEnabled: ap.ai_personalization_enabled !== false,
+          cloudSyncAiEnabled: Boolean(ap.cloud_sync_ai_enabled),
+          maxRemindersPerDay: Number(ap.max_reminders_per_day ?? 5),
+          approvedReminderWindows: asStringArray(ap.approved_reminder_windows).length > 0
+            ? asStringArray(ap.approved_reminder_windows)
+            : DEFAULT_AI_PREFERENCES.approvedReminderWindows,
+          distractingApps: Array.isArray(ap.distracting_apps) && ap.distracting_apps.length > 0
+            ? (ap.distracting_apps as TrackedDistractionApp[])
+            : DEFAULT_AI_PREFERENCES.distractingApps,
+          preferredMotivationStyles: asStringArray(ap.preferred_motivation_styles).length > 0
+            ? asStringArray(ap.preferred_motivation_styles)
+            : DEFAULT_AI_PREFERENCES.preferredMotivationStyles,
+          retentionDays: Number(ap.retention_days ?? 90),
+        }
+      : fallback.aiPreferences;
+
+    const hourlyByDate = new Map<string, DistractionDailySummary['hourlyBreakdown']>();
+    for (const h of (distHrR.data as AnyRow[] | null) ?? []) {
+      const dt = String(h.summary_date);
+      const list = hourlyByDate.get(dt) ?? [];
+      list.push({
+        hourOfDay: Number(h.hour_of_day ?? 0),
+        distractionMinutes: Number(h.distraction_minutes ?? 0),
+        openingsCount: Number(h.openings_count ?? 0),
+        focusMinutes: Number(h.focus_minutes ?? 0),
+      });
+      hourlyByDate.set(dt, list);
+    }
+
+    const distractionSummaries: DistractionDailySummary[] = ((distDayR.data as AnyRow[] | null) ?? []).map((d) => ({
+      summaryDate: String(d.summary_date),
+      totalDistractionMinutes: Number(d.total_distraction_minutes ?? 0),
+      distractingOpenings: Number(d.distracting_openings ?? 0),
+      appSwitches: Number(d.app_switches ?? 0),
+      socialMediaMinutes: Number(d.social_media_minutes ?? 0),
+      focusDistractionOpenings: Number(d.focus_distraction_openings ?? 0),
+      focusDistractionMinutes: Number(d.focus_distraction_minutes ?? 0),
+      firstDistractionAfterWakeTime: d.first_distraction_after_wake_time ? String(d.first_distraction_after_wake_time).slice(0, 5) : null,
+      peakDistractionHour: typeof d.peak_distraction_hour === 'number' ? d.peak_distraction_hour : null,
+      avgSessionMinutes: Number(d.avg_session_minutes ?? 0),
+      topDistractingApp: d.top_distracting_app ? String(d.top_distracting_app) : null,
+      appBreakdown: Array.isArray(d.app_breakdown) ? (d.app_breakdown as DistractionDailySummary['appBreakdown']) : [],
+      hourlyBreakdown: hourlyByDate.get(String(d.summary_date)) ?? [],
+      dataSource: (d.data_source as DistractionDailySummary['dataSource']) || 'unavailable',
+      updatedAt: String(d.updated_at ?? new Date().toISOString()),
+    }));
+
+    const aiInterventionEvents: AiInterventionEvent[] = ((evR.data as AnyRow[] | null) ?? []).map((e) => ({
+      decisionId: String(e.decision_id),
+      actionId: String(e.action_id) as AiInterventionEvent['actionId'],
+      selectionProbability: Number(e.selection_probability ?? 0.5),
+      algorithm: String(e.algorithm ?? 'linucb_thompson_hybrid'),
+      modelVersion: Number(e.model_version ?? 1),
+      contextFeatures: Array.isArray(e.context_features) ? (e.context_features as number[]) : [],
+      contextSummary: String(e.context_summary ?? ''),
+      observationWindowMinutes: Number(e.observation_window_minutes ?? 120),
+      wasExploration: Boolean(e.was_exploration),
+      createdAt: String(e.created_at ?? new Date().toISOString()),
+    }));
+
+    const aiInterventionOutcomes: AiInterventionOutcome[] = ((outR.data as AnyRow[] | null) ?? []).map((o) => ({
+      decisionId: String(o.decision_id),
+      habitCompleted: Boolean(o.habit_completed),
+      focusCompleted: Boolean(o.focus_completed),
+      minimumStarted: Boolean(o.minimum_started),
+      comebackCompleted: Boolean(o.comeback_completed),
+      userFeedback: (o.user_feedback as AiInterventionOutcome['userFeedback']) || 'none',
+      rawReward: Number(o.raw_reward ?? 0),
+      normalizedReward: Number(o.normalized_reward ?? 0),
+      observedAt: String(o.observed_at ?? new Date().toISOString()),
+    }));
+
+    const lr = learnR.data as AnyRow | null;
+    const aiLearningState = normalizeBanditState(
+      lr?.parameters && typeof lr.parameters === 'object' ? (lr.parameters as AiLearningState) : null
+    );
+
+    const aiModelVersions: AiModelVersionSnapshot[] = ((verR.data as AnyRow[] | null) ?? []).map((v) => ({
+      versionNumber: Number(v.version_number ?? 1),
+      algorithm: String(v.algorithm ?? 'linucb_thompson_hybrid'),
+      totalObservations: Number(v.total_observations ?? 0),
+      parametersSnapshot: normalizeBanditState(v.parameters_snapshot as AiLearningState),
+      notes: String(v.notes ?? ''),
+      createdAt: String(v.created_at ?? new Date().toISOString()),
+    }));
+
+    return {
+      aiPreferences,
+      distractionSummaries,
+      aiInterventionEvents,
+      aiInterventionOutcomes,
+      aiLearningState,
+      aiModelVersions,
+    };
+  } catch {
+    return fallback;
+  }
 }
 
 /**
@@ -882,6 +1024,71 @@ export async function executeCloudMutation(
         .from('notifications')
         .update({ scheduled_for: String(payload.snoozedUntil), status: 'pending' })
         .eq('id', String(payload.id));
+      if (error) throw error;
+      return;
+    }
+    case 'upsert_ai_preferences': {
+      const { error } = await supabase.from('ai_preferences').upsert(payload, { onConflict: 'user_id' });
+      if (error) throw error;
+      return;
+    }
+    case 'upsert_distraction_daily': {
+      const { error } = await supabase
+        .from('distraction_daily_summaries')
+        .upsert(payload, { onConflict: 'user_id,summary_date' });
+      if (error) throw error;
+      return;
+    }
+    case 'upsert_distraction_hourly': {
+      const rows = Array.isArray(payload.rows) ? payload.rows : [];
+      if (rows.length > 0) {
+        const { error } = await supabase
+          .from('distraction_hourly_summaries')
+          .upsert(rows, { onConflict: 'user_id,summary_date,hour_of_day' });
+        if (error) throw error;
+      }
+      return;
+    }
+    case 'insert_ai_intervention_event': {
+      const { error } = await supabase
+        .from('ai_intervention_events')
+        .upsert(payload, { onConflict: 'decision_id' });
+      if (error) throw error;
+      return;
+    }
+    case 'insert_ai_intervention_outcome': {
+      const { error } = await supabase
+        .from('ai_intervention_outcomes')
+        .upsert(payload, { onConflict: 'decision_id' });
+      if (error) throw error;
+      return;
+    }
+    case 'upsert_ai_learning_state': {
+      const { error } = await supabase
+        .from('ai_learning_state')
+        .upsert(payload, { onConflict: 'user_id' });
+      if (error) throw error;
+      return;
+    }
+    case 'upsert_ai_model_version': {
+      const { error } = await supabase
+        .from('ai_model_versions')
+        .upsert(payload, { onConflict: 'user_id,version_number' });
+      if (error) throw error;
+      return;
+    }
+    case 'upsert_device_notif_reg': {
+      const { error } = await supabase
+        .from('device_notification_registrations')
+        .upsert(payload, { onConflict: 'user_id,device_id,platform' });
+      if (error) throw error;
+      return;
+    }
+    case 'clear_ai_and_distraction_data': {
+      const { error } = await supabase.rpc('clear_my_ai_and_distraction_data_tx', {
+        p_clear_distractions: Boolean(payload.clearDistractions),
+        p_reset_rl_model: Boolean(payload.resetModel),
+      });
       if (error) throw error;
       return;
     }

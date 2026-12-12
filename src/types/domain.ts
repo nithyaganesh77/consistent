@@ -1,4 +1,4 @@
-export type NavTab = 'home' | 'missions' | 'progress' | 'motivation' | 'profile';
+export type NavTab = 'home' | 'missions' | 'ai' | 'progress' | 'motivation' | 'profile';
 
 export type CharacterStyle =
   | 'robot_warrior'
@@ -393,6 +393,13 @@ export interface FocusSession {
   endedAt?: string;
   completed: boolean;
   xpAwarded: number;
+  intendedTask?: string;
+  observedDistractionMinutes?: number;
+  observedDistractionOpenings?: number;
+  manualDistractionsCount?: number;
+  manualDistractionsNote?: string;
+  consistencyScore?: number;
+  distractionDataSource?: 'android_usage_stats' | 'manual_report' | 'unavailable';
 }
 
 export interface ChallengeItem {
@@ -480,6 +487,129 @@ export interface OfflineQueueItem {
   createdAt: string;
 }
 
+export type AppClassification = 'distracting' | 'productive' | 'context_dependent';
+
+export interface TrackedDistractionApp {
+  packageName: string;
+  appLabel: string;
+  category: 'social' | 'video' | 'games' | 'browser' | 'messaging' | 'other';
+  classification: AppClassification;
+}
+
+export interface AiPreferences {
+  distractionTrackingEnabled: boolean;
+  aiPersonalizationEnabled: boolean;
+  cloudSyncAiEnabled: boolean;
+  maxRemindersPerDay: number;
+  approvedReminderWindows: string[];
+  distractingApps: TrackedDistractionApp[];
+  preferredMotivationStyles: string[];
+  retentionDays: number;
+}
+
+export interface AppUsageBreakdownEntry {
+  packageName: string;
+  appLabel: string;
+  category: string;
+  minutes: number;
+  openings: number;
+}
+
+export interface DistractionHourlyEntry {
+  hourOfDay: number;
+  distractionMinutes: number;
+  openingsCount: number;
+  focusMinutes?: number;
+}
+
+export interface DistractionDailySummary {
+  summaryDate: string; // YYYY-MM-DD
+  totalDistractionMinutes: number;
+  distractingOpenings: number;
+  appSwitches: number;
+  socialMediaMinutes: number;
+  focusDistractionOpenings: number;
+  focusDistractionMinutes: number;
+  firstDistractionAfterWakeTime?: string | null;
+  peakDistractionHour?: number | null;
+  avgSessionMinutes: number;
+  topDistractingApp?: string | null;
+  appBreakdown: AppUsageBreakdownEntry[];
+  hourlyBreakdown: DistractionHourlyEntry[];
+  dataSource: 'android_usage_stats' | 'manual_report' | 'unavailable';
+  updatedAt: string;
+}
+
+export type BanditActionId =
+  | 'show_pinterest_poster'
+  | 'show_future_self_message'
+  | 'suggest_two_min_task'
+  | 'suggest_five_min_task'
+  | 'recommend_focus_session'
+  | 'recommend_short_break'
+  | 'offer_easy_mode'
+  | 'send_approved_reminder'
+  | 'suggest_reschedule'
+  | 'display_personal_goal'
+  | 'display_commitment'
+  | 'take_no_action';
+
+export interface AiInterventionEvent {
+  decisionId: string;
+  actionId: BanditActionId;
+  selectionProbability: number;
+  algorithm: string;
+  modelVersion: number;
+  contextFeatures: number[];
+  contextSummary: string;
+  observationWindowMinutes: number;
+  wasExploration: boolean;
+  createdAt: string;
+}
+
+export interface AiInterventionOutcome {
+  decisionId: string;
+  habitCompleted: boolean;
+  focusCompleted: boolean;
+  minimumStarted: boolean;
+  comebackCompleted: boolean;
+  userFeedback: 'helpful' | 'unhelpful' | 'dismissed' | 'none';
+  rawReward: number;
+  normalizedReward: number;
+  observedAt: string;
+}
+
+export interface LinUcbArmState {
+  A: number[][]; // d x d matrix
+  b: number[]; // d vector
+  pulls: number;
+  sumReward: number;
+  helpfulCount: number;
+  unhelpfulCount: number;
+  dismissedCount: number;
+}
+
+export interface AiLearningState {
+  algorithm: 'linucb_thompson_hybrid';
+  modelVersion: number;
+  alpha: number;
+  featureDim: number;
+  totalObservations: number;
+  arms: Record<BanditActionId, LinUcbArmState>;
+  processedDecisionIds: string[];
+  lastTrainedAt?: string;
+  updatedAt: string;
+}
+
+export interface AiModelVersionSnapshot {
+  versionNumber: number;
+  algorithm: string;
+  totalObservations: number;
+  parametersSnapshot: AiLearningState;
+  notes: string;
+  createdAt: string;
+}
+
 export interface UserWorkspaceData {
   profile: UserProfile;
   settings: UserSettings;
@@ -508,4 +638,10 @@ export interface UserWorkspaceData {
   comebackLogs: ComebackLog[];
   notificationPrefs: NotificationPreferences;
   notifications: AppNotification[];
+  aiPreferences?: AiPreferences;
+  distractionSummaries?: DistractionDailySummary[];
+  aiInterventionEvents?: AiInterventionEvent[];
+  aiInterventionOutcomes?: AiInterventionOutcome[];
+  aiLearningState?: AiLearningState;
+  aiModelVersions?: AiModelVersionSnapshot[];
 }

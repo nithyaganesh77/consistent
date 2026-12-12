@@ -1,5 +1,6 @@
 // Supabase Edge Function: export-user-data
-// Allows an authenticated user to export ONLY their own private data as JSON.
+// Allows an authenticated user to export ONLY their own private data as JSON
+// (including AI preferences, distraction summaries, RL state & daily insights).
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.4';
 
@@ -56,6 +57,15 @@ Deno.serve(async (req) => {
     'comeback_logs',
     'challenges',
     'challenge_members',
+    'ai_preferences',
+    'distraction_daily_summaries',
+    'distraction_hourly_summaries',
+    'ai_intervention_events',
+    'ai_intervention_outcomes',
+    'ai_learning_state',
+    'ai_model_versions',
+    'ai_daily_insights',
+    'device_notification_registrations',
   ];
 
   const payload: Record<string, unknown> = {

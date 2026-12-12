@@ -1,6 +1,6 @@
 // Supabase Edge Function: delete-user-account
-// Permanently deletes the authenticated user's private media objects and auth account
-// (cascading across all PostgreSQL tables via ON DELETE CASCADE).
+// Permanently deletes the authenticated user's private media objects (across all subfolders)
+// and auth account (cascading cleanly across all PostgreSQL tables via ON DELETE CASCADE).
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.4';
 
@@ -8,6 +8,8 @@ const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
+
+const MEDIA_FOLDERS = ['', 'motivation', 'vision', 'wakeup', 'future-me'];
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
@@ -41,19 +43,28 @@ Deno.serve(async (req) => {
 
   const uid = userData.user.id;
 
-  // 1. Delete private storage files under `<uid>/`
-  const { data: files } = await adminClient.storage.from('private-user-media').list(uid, { limit: 1000 });
-  if (files && files.length > 0) {
-    await adminClient.storage
+  // 1. Delete private storage files under `<uid>/` and all category subfolders
+  const pathsToDelete: string[] = [];
+  for (const folder of MEDIA_FOLDERS) {
+    const prefix = folder ? `${uid}/${folder}` : uid;
+    const { data: files } = await adminClient.storage
       .from('private-user-media')
-      .remove(files.map((f) => `${uid}/${f.name}`));
+      .list(prefix, { limit: 1000 });
+    for (const f of files ?? []) {
+      if (f.id) {
+        pathsToDelete.push(`${prefix}/${f.name}`);
+      }
+    }
+  }
+  if (pathsToDelete.length > 0) {
+    await adminClient.storage.from('private-user-media').remove(pathsToDelete);
   }
 
-  // 2. Delete auth user (cascades cleanly to all owned tables)
+  // 2. Delete auth user (cascades cleanly to all owned tables including AI & distraction tables)
   const { error: deleteErr } = await adminClient.auth.admin.deleteUser(uid);
   if (deleteErr) {
     return Response.json({ error: deleteErr.message }, { status: 500, headers: corsHeaders });
   }
 
-  return Response.json({ ok: true, deleted: true }, { headers: corsHeaders });
+  return Response.json({ ok: true, deleted: true, filesRemoved: pathsToDelete.length }, { headers: corsHeaders });
 });
