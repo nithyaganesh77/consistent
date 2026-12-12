@@ -8,6 +8,7 @@ const mode = (process.argv[2] || 'release').toLowerCase(); // debug | release | 
 const rootDir = process.cwd();
 const androidDir = path.join(rootDir, 'android');
 const outDir = path.join(rootDir, 'release-apks');
+const downloadsDir = path.join(os.homedir(), 'Downloads');
 const appBuildGradle = fs.readFileSync(path.join(androidDir, 'app', 'build.gradle'), 'utf8');
 const versionCodeMatch = appBuildGradle.match(/versionCode\s+(\d+)/);
 const versionNameMatch = appBuildGradle.match(/versionName\s+"([^"]+)"/);
@@ -130,15 +131,36 @@ runStep('npx', ['cap', 'sync', 'android']);
 fs.mkdirSync(outDir, { recursive: true });
 const artifacts = [];
 
+function cleanOldDuoApks(dir, keepName) {
+  if (!fs.existsSync(dir)) return;
+  for (const name of fs.readdirSync(dir)) {
+    if (/^duo-rise-together-v.*\.(apk|aab)$/i.test(name) && name !== keepName) {
+      fs.rmSync(path.join(dir, name), { force: true });
+    }
+  }
+}
+
+function storeInDownloads(srcApkPath, fileName) {
+  fs.mkdirSync(downloadsDir, { recursive: true });
+  cleanOldDuoApks(downloadsDir, fileName);
+  const dst = path.join(downloadsDir, fileName);
+  fs.copyFileSync(srcApkPath, dst);
+  return dst;
+}
+
 if (mode === 'debug' || mode === 'both' || mode === 'all') {
   runStep('gradlew.bat', ['assembleDebug'], androidDir);
   const srcDebug = path.join(androidDir, 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk');
   if (!fs.existsSync(srcDebug)) throw new Error(`Debug APK missing at ${srcDebug}`);
-  const dstDebug = path.join(outDir, `duo-rise-together-v${appVersionName}-debug.apk`);
+  const debugName = `duo-rise-together-v${appVersionName}-debug.apk`;
+  cleanOldDuoApks(outDir, debugName);
+  const dstDebug = path.join(outDir, debugName);
   fs.copyFileSync(srcDebug, dstDebug);
+  const dlDebug = storeInDownloads(dstDebug, debugName);
   artifacts.push({
     kind: 'debug-apk',
     path: dstDebug,
+    downloadsPath: dlDebug,
     sizeBytes: fs.statSync(dstDebug).size,
     sha256: sha256File(dstDebug),
   });
@@ -149,7 +171,9 @@ if (mode === 'release' || mode === 'both' || mode === 'all') {
   runStep('gradlew.bat', ['assembleRelease'], androidDir);
   const srcRel = path.join(androidDir, 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk');
   if (!fs.existsSync(srcRel)) throw new Error(`Release APK missing at ${srcRel}`);
-  const dstRel = path.join(outDir, `duo-rise-together-v${appVersionName}-release-signed.apk`);
+  const relName = `duo-rise-together-v${appVersionName}-release-signed.apk`;
+  cleanOldDuoApks(outDir, relName);
+  const dstRel = path.join(outDir, relName);
   fs.copyFileSync(srcRel, dstRel);
 
   const apksignerJar = findApkSignerJar();
@@ -168,9 +192,11 @@ if (mode === 'release' || mode === 'both' || mode === 'all') {
       throw new Error(`apksigner verification failed: ${v.stderr || v.stdout}`);
     }
   }
+  const dlRel = storeInDownloads(dstRel, relName);
   artifacts.push({
     kind: 'release-signed-apk',
     path: dstRel,
+    downloadsPath: dlRel,
     sizeBytes: fs.statSync(dstRel).size,
     sha256: sha256File(dstRel),
     signatureVerified: verifiedSignature,
