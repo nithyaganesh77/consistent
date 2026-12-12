@@ -28,4 +28,6 @@ android/app/build/
 android/capacitor-cordova-android-plugins/
 android/app/src/main/assets/public/
 release-apks/
+*.aab
+*.apk
 scripts/.tmp-*

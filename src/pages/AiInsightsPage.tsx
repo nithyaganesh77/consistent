@@ -54,6 +54,8 @@ import {
   loadInstalledAndroidApps,
   openAndroidUsageAccessSettings,
 } from '@/lib/nativeAndroid';
+import { UsageAccessDisclosureModal } from '@/components/modals/UsageAccessDisclosureModal';
+import { UpgradeProModal } from '@/components/modals/UpgradeProModal';
 import type { AppClassification } from '@/types/domain';
 
 type AiSubTab = 'coach' | 'distractions' | 'reports' | 'controls';
@@ -71,6 +73,7 @@ export function AiInsightsPage() {
     rollbackAiModel,
     resetAiLearningModel,
     clearDistractionHistory,
+    isPro,
     pushToast,
   } = useApp();
 
@@ -79,6 +82,8 @@ export function AiInsightsPage() {
   const [activeRec, setActiveRec] = useState<BanditSelectionResult | null>(null);
   const [usageGranted, setUsageGranted] = useState<boolean>(false);
   const [refreshingStats, setRefreshingStats] = useState(false);
+  const [disclosureOpen, setDisclosureOpen] = useState(false);
+  const [upgradeOpen, setUpgradeOpen] = useState(false);
 
   // Manual distraction entry (for Web/PWA or non-phone interruptions)
   const [manualApp, setManualApp] = useState('Instagram / Social Media');
@@ -191,7 +196,7 @@ export function AiInsightsPage() {
             Personalized behavioral learning coach powered by on-device statistics & contextual bandit RL. Strictly private — never shared with your friend.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <Badge tone={isColdStart ? 'amber' : 'purple'}>
             {isColdStart
               ? `Learning (${rlState.totalObservations}/${COLD_START_OBSERVATIONS_THRESHOLD})`
@@ -200,8 +205,26 @@ export function AiInsightsPage() {
           <Badge tone="emerald">
             <ShieldCheck className="h-3 w-3 mr-1" /> Private On-Device
           </Badge>
+          {!isPro && (
+            <Button size="sm" variant="purple" onClick={() => setUpgradeOpen(true)}>
+              Upgrade to Pro
+            </Button>
+          )}
         </div>
       </div>
+      <UpgradeProModal open={upgradeOpen} onClose={() => setUpgradeOpen(false)} />
+      <UsageAccessDisclosureModal
+        open={disclosureOpen}
+        onConsent={async () => {
+          setDisclosureOpen(false);
+          await updateAiPreferences({ distractionTrackingEnabled: true });
+          await openAndroidUsageAccessSettings();
+        }}
+        onDecline={() => {
+          setDisclosureOpen(false);
+          pushToast('Usage Access Declined', 'Core DUO features remain 100% available without Usage Access.');
+        }}
+      />
 
       {/* Sub-navigation */}
       <div className="grid grid-cols-4 gap-1.5 rounded-2xl bg-zinc-900/90 p-1.5 border border-white/10">
@@ -753,20 +776,22 @@ export function AiInsightsPage() {
               DUO uses Android&rsquo;s official <code>UsageStatsManager</code> solely on your own device to calculate foreground duration and openings for apps you select below. DUO <strong>never</strong> uses Accessibility Services, screen recording, keylogging, message reading, or friend surveillance. Declining or revoking this permission keeps all core habit, character, focus, and Pinterest features 100% functional.
             </p>
             <div className="flex flex-wrap gap-2">
-              {isAndroid && (
+              {isAndroid ? (
                 <>
                   <Button
                     size="sm"
-                    onClick={async () => {
-                      await openAndroidUsageAccessSettings();
-                    }}
+                    onClick={() => setDisclosureOpen(true)}
                   >
-                    <Smartphone className="h-3.5 w-3.5" /> Open Android Usage Access Settings
+                    <Smartphone className="h-3.5 w-3.5" /> Enable / Review Android Usage Access
                   </Button>
                   <Button size="sm" variant="secondary" onClick={() => void handleLoadAndroidApps()}>
                     Load My Installed Launchable Apps
                   </Button>
                 </>
+              ) : (
+                <Button size="sm" variant="secondary" onClick={() => setDisclosureOpen(true)}>
+                  <ShieldCheck className="h-3.5 w-3.5" /> View Usage Access Prominent Disclosure
+                </Button>
               )}
             </div>
           </Card>

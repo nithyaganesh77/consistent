@@ -33,6 +33,7 @@ import { compressImageFile } from '@/lib/imageCompress';
 import { dataUrlToBlob, uploadMediaWithFallback } from '@/lib/storage';
 import { DEFAULT_AI_PREFERENCES, queryNativeFocusDistractions } from '@/lib/nativeAndroid';
 import { shiftDateString, timeToMinutes } from '@/lib/timezone';
+import { UpgradeProModal } from '@/components/modals/UpgradeProModal';
 import type { HabitDifficulty, HabitFrequency, HabitType, RoutineSlot } from '@/types/domain';
 
 type MissionSubTab = 'habits' | 'wakeup' | 'focus' | 'challenges';
@@ -67,10 +68,13 @@ function MissionsPageInner({
     createChallenge,
     logChallengeDay,
     pushToast,
+    isPro,
+    entitlement,
   } = useApp();
 
   const [subTab, setSubTab] = useState<MissionSubTab>('habits');
   const [showCreateForm, setShowCreateForm] = useState(false);
+  const [showUpgradeModal, setShowUpgradeModal] = useState(false);
   const [editingHabitId, setEditingHabitId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editTargetVal, setEditTargetVal] = useState(30);
@@ -217,6 +221,8 @@ function MissionsPageInner({
     () => workspace.habits.filter((h) => !h.archivedAt).sort((a, b) => a.sortOrder - b.sortOrder),
     [workspace.habits]
   );
+  const maxActiveHabits = entitlement.limits.maxActiveHabits;
+  const atFreeHabitLimit = !isPro && activeHabits.length >= maxActiveHabits;
 
   const todayWakeup = workspace.wakeupLogs.find((w) => w.wakeDate === todayDate);
   const wakeStreak = useMemo(() => {
@@ -268,6 +274,11 @@ function MissionsPageInner({
   const handleCreateHabit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!hName.trim()) return;
+    if (atFreeHabitLimit) {
+      pushToast(`Free plan includes up to ${maxActiveHabits} active habits. Upgrade to DUO Pro for unlimited habits.`, 'info');
+      setShowUpgradeModal(true);
+      return;
+    }
     await addHabit({
       name: hName.trim(),
       icon: 'target',
@@ -380,10 +391,26 @@ function MissionsPageInner({
       {/* ==================== TAB 1: HABITS ==================== */}
       {subTab === 'habits' && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display font-bold text-base">Your Active Habits ({activeHabits.length})</h2>
-            <Button size="sm" onClick={() => setShowCreateForm((v) => !v)}>
-              <Plus className="h-4 w-4" /> {showCreateForm ? 'Close Form' : 'New Habit'}
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <h2 className="font-display font-bold text-base">Your Active Habits ({activeHabits.length})</h2>
+              <Badge tone={isPro ? 'purple' : 'default'}>
+                {isPro ? 'Pro Unlimited' : `${activeHabits.length}/${maxActiveHabits} Free`}
+              </Badge>
+            </div>
+            <Button
+              size="sm"
+              variant={atFreeHabitLimit && !showCreateForm ? 'purple' : 'primary'}
+              onClick={() => {
+                if (!showCreateForm && atFreeHabitLimit) {
+                  setShowUpgradeModal(true);
+                  return;
+                }
+                setShowCreateForm((v) => !v);
+              }}
+            >
+              <Plus className="h-4 w-4" />{' '}
+              {showCreateForm ? 'Close Form' : atFreeHabitLimit ? 'Unlock Unlimited Habits' : 'New Habit'}
             </Button>
           </div>
 
@@ -1147,6 +1174,8 @@ function MissionsPageInner({
           )}
         </div>
       )}
+
+      <UpgradeProModal open={showUpgradeModal} onClose={() => setShowUpgradeModal(false)} />
     </div>
   );
 }

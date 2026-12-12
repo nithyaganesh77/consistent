@@ -6,6 +6,9 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!-- Official Google Play In-App Billing -->
+    <uses-permission android:name="com.android.vending.BILLING" />
+
     <!-- Native Local Notifications (Android 13+ runtime prompt + reboot reschedule) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />

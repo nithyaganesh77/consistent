@@ -66,6 +66,7 @@ Deno.serve(async (req) => {
     'ai_model_versions',
     'ai_daily_insights',
     'device_notification_registrations',
+    'user_entitlements',
   ];
 
   const payload: Record<string, unknown> = {

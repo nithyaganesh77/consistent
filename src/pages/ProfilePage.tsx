@@ -30,6 +30,9 @@ import {
   triggerLocalNotificationPreview,
 } from '@/lib/pushNotifications';
 import { isNativeAndroid, sendNativeTestNotification } from '@/lib/nativeAndroid';
+import { openGooglePlaySubscriptionSettings } from '@/lib/billing';
+import { UpgradeProModal } from '@/components/modals/UpgradeProModal';
+import { navigateToPublicRoute } from '@/pages/LegalPages';
 import type { CharacterCustomization } from '@/types/domain';
 
 type ProfileSubTab = 'character' | 'shop' | 'duo' | 'settings';
@@ -71,10 +74,14 @@ export function ProfilePage() {
     deleteAccount,
     addInAppNotification,
     syncNativeNotifications,
+    isPro,
+    entitlement,
+    restoreProPurchases,
     pushToast,
   } = useApp();
 
   const [subTab, setSubTab] = useState<ProfileSubTab>('character');
+  const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [shopFilter, setShopFilter] = useState<string>('all');
   const [newRewardTitle, setNewRewardTitle] = useState('');
   const [newRewardCoins, setNewRewardCoins] = useState(80);
@@ -885,9 +892,58 @@ export function ProfilePage() {
             </ul>
           </Card>
 
-          {/* Data Export & Permanent Account Deletion */}
+          {/* DUO Free & Pro Subscription Card */}
+          <Card className="space-y-3 border-purple-500/30 bg-gradient-to-br from-purple-950/20 to-zinc-900/90">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div>
+                <h3 className="font-display font-bold text-base">
+                  Plan &amp; Entitlement: {isPro ? 'DUO Pro' : 'DUO Free'}
+                </h3>
+                <p className="text-xs text-zinc-400">
+                  {isPro
+                    ? `Active (${entitlement.billingCycle} • ${entitlement.status}). Server-verified via Google Play.`
+                    : `Free forever (${entitlement.limits.maxActiveHabits} habits, 50 MB vault, Pinterest Board & AI basics).`}
+                </p>
+              </div>
+              <Badge tone={isPro ? 'purple' : 'emerald'}>{isPro ? 'PRO ACTIVE' : 'FREE PLAN'}</Badge>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="purple" onClick={() => setUpgradeOpen(true)}>
+                {isPro ? 'View Pro Details' : 'Upgrade to DUO Pro (₹99/mo)'}
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={async () => {
+                  const res = await restoreProPurchases();
+                  pushToast(res.ok ? 'Purchases Checked' : 'Restore Notice', res.message, res.ok ? 'emerald' : 'amber');
+                }}
+              >
+                Restore Purchases
+              </Button>
+              {isPro && (
+                <Button size="sm" variant="ghost" onClick={() => void openGooglePlaySubscriptionSettings()}>
+                  Manage in Google Play
+                </Button>
+              )}
+            </div>
+          </Card>
+          <UpgradeProModal open={upgradeOpen} onClose={() => setUpgradeOpen(false)} />
+
+          {/* Data Export, Legal Policies & Permanent Account Deletion */}
           <Card className="space-y-3 border-rose-500/20">
-            <h3 className="font-display font-bold text-base">Data Ownership & Account Management</h3>
+            <h3 className="font-display font-bold text-base">Data Ownership, Legal &amp; Account Management</h3>
+            <div className="flex flex-wrap gap-3 text-xs text-zinc-400 pb-1">
+              <button type="button" onClick={() => navigateToPublicRoute('/privacy')} className="hover:text-emerald-400 underline cursor-pointer">
+                Privacy Policy
+              </button>
+              <button type="button" onClick={() => navigateToPublicRoute('/terms')} className="hover:text-emerald-400 underline cursor-pointer">
+                Terms of Service
+              </button>
+              <button type="button" onClick={() => navigateToPublicRoute('/delete-account')} className="hover:text-rose-400 underline cursor-pointer">
+                Public Account Deletion Portal
+              </button>
+            </div>
             <div className="flex flex-wrap gap-2.5">
               <Button size="sm" variant="secondary" onClick={exportUserData}>
                 <Download className="h-4 w-4" /> Export All Personal Data (JSON)

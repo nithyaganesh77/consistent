@@ -8,6 +8,7 @@ import { MotivateMeModal } from '@/components/modals/MotivateMeModal';
 import { ProcrastinationRescueModal } from '@/components/modals/ProcrastinationRescueModal';
 import { EveningReflectionModal, MorningRoutineModal } from '@/components/modals/MorningEveningModal';
 import { initNativeAndroidShell } from '@/lib/nativeAndroid';
+import { getPublicLegalRoute, PublicLegalPage, type LegalRouteKind } from '@/pages/LegalPages';
 
 const MissionsPage = lazy(() => import('@/pages/MissionsPage').then((m) => ({ default: m.MissionsPage })));
 const AiInsightsPage = lazy(() => import('@/pages/AiInsightsPage').then((m) => ({ default: m.AiInsightsPage })));
@@ -29,6 +30,15 @@ function AppContent() {
   const [rescueOpen, setRescueOpen] = useState(false);
   const [morningOpen, setMorningOpen] = useState(false);
   const [eveningOpen, setEveningOpen] = useState(false);
+  const [legalRoute, setLegalRoute] = useState<LegalRouteKind | null>(() =>
+    typeof window !== 'undefined' ? getPublicLegalRoute(window.location.pathname) : null
+  );
+
+  useEffect(() => {
+    const onPop = () => setLegalRoute(getPublicLegalRoute(window.location.pathname));
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
 
   // Native Android back button, StatusBar, SplashScreen & deep links
   useEffect(() => {
@@ -43,7 +53,10 @@ function AppContent() {
         return false;
       },
       (url) => {
-        if (url.includes('/ai')) setActiveTab('ai');
+        if (url.includes('/privacy')) { window.history.pushState({}, '', '/privacy'); setLegalRoute('privacy'); }
+        else if (url.includes('/terms')) { window.history.pushState({}, '', '/terms'); setLegalRoute('terms'); }
+        else if (url.includes('/delete-account')) { window.history.pushState({}, '', '/delete-account'); setLegalRoute('delete-account'); }
+        else if (url.includes('/ai')) setActiveTab('ai');
         else if (url.includes('/missions')) setActiveTab('missions');
         else if (url.includes('/motivation')) setActiveTab('motivation');
         else if (url.includes('/progress')) setActiveTab('progress');
@@ -54,6 +67,10 @@ function AppContent() {
     });
     return () => { cleanup?.(); };
   }, [activeTab, setActiveTab, motivateOpen, rescueOpen, morningOpen, eveningOpen]);
+
+  if (legalRoute) {
+    return <PublicLegalPage kind={legalRoute} />;
+  }
 
   if (isLoading) {
     return (
