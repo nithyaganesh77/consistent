@@ -81,7 +81,7 @@ export function ProcrastinationRescueModal({ open, onClose }: { open: boolean; o
   const minsDisplay = `${Math.floor(remainingSec / 60)}:${String(remainingSec % 60).padStart(2, '0')}`;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
+    <div className="fixed inset-0 z-[60] bg-black/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
       <Card className="w-full max-w-xl max-h-[92dvh] overflow-y-auto space-y-5 border-amber-500/35">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">

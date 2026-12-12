@@ -31,7 +31,7 @@ export function MorningRoutineModal({ open, onClose }: { open: boolean; onClose:
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
+    <div className="fixed inset-0 z-[60] bg-black/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
       <Card className="w-full max-w-xl max-h-[92dvh] overflow-y-auto space-y-5 border-amber-500/30">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -167,7 +167,7 @@ export function EveningReflectionModal({ open, onClose }: { open: boolean; onClo
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
+    <div className="fixed inset-0 z-[60] bg-black/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
       <Card className="w-full max-w-xl max-h-[92dvh] overflow-y-auto space-y-4 border-purple-500/35">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">

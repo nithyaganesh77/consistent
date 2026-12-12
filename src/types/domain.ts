@@ -610,30 +610,6 @@ export interface AiModelVersionSnapshot {
   createdAt: string;
 }
 
-export type PlanTier = 'free' | 'pro';
-export type BillingCycle = 'none' | 'monthly' | 'annual' | 'lifetime';
-export type EntitlementStatus = 'free' | 'active' | 'grace_period' | 'on_hold' | 'expired' | 'revoked' | 'refunded';
-
-export interface PlanLimits {
-  maxActiveHabits: number;
-  storageBudgetMb: number;
-}
-
-export interface UserEntitlement {
-  planTier: PlanTier;
-  billingCycle: BillingCycle;
-  status: EntitlementStatus;
-  isLifetime: boolean;
-  productId: string | null;
-  basePlanId: string | null;
-  orderId: string | null;
-  currentPeriodStart: string | null;
-  currentPeriodEnd: string | null;
-  autoRenewing: boolean;
-  verifiedAt: string | null;
-  limits: PlanLimits;
-}
-
 export interface UserWorkspaceData {
   profile: UserProfile;
   settings: UserSettings;

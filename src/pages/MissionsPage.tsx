@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { motion } from 'framer-motion';
 import {
   Archive,
   ArrowDown,
@@ -33,7 +34,6 @@ import { compressImageFile } from '@/lib/imageCompress';
 import { dataUrlToBlob, uploadMediaWithFallback } from '@/lib/storage';
 import { DEFAULT_AI_PREFERENCES, queryNativeFocusDistractions } from '@/lib/nativeAndroid';
 import { shiftDateString, timeToMinutes } from '@/lib/timezone';
-import { UpgradeProModal } from '@/components/modals/UpgradeProModal';
 import type { HabitDifficulty, HabitFrequency, HabitType, RoutineSlot } from '@/types/domain';
 
 type MissionSubTab = 'habits' | 'wakeup' | 'focus' | 'challenges';
@@ -68,13 +68,10 @@ function MissionsPageInner({
     createChallenge,
     logChallengeDay,
     pushToast,
-    isPro,
-    entitlement,
   } = useApp();
 
   const [subTab, setSubTab] = useState<MissionSubTab>('habits');
   const [showCreateForm, setShowCreateForm] = useState(false);
-  const [showUpgradeModal, setShowUpgradeModal] = useState(false);
   const [editingHabitId, setEditingHabitId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editTargetVal, setEditTargetVal] = useState(30);
@@ -221,8 +218,6 @@ function MissionsPageInner({
     () => workspace.habits.filter((h) => !h.archivedAt).sort((a, b) => a.sortOrder - b.sortOrder),
     [workspace.habits]
   );
-  const maxActiveHabits = entitlement.limits.maxActiveHabits;
-  const atFreeHabitLimit = !isPro && activeHabits.length >= maxActiveHabits;
 
   const todayWakeup = workspace.wakeupLogs.find((w) => w.wakeDate === todayDate);
   const wakeStreak = useMemo(() => {
@@ -274,11 +269,6 @@ function MissionsPageInner({
   const handleCreateHabit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!hName.trim()) return;
-    if (atFreeHabitLimit) {
-      pushToast(`Free plan includes up to ${maxActiveHabits} active habits. Upgrade to DUO Pro for unlimited habits.`, 'info');
-      setShowUpgradeModal(true);
-      return;
-    }
     await addHabit({
       name: hName.trim(),
       icon: 'target',
@@ -350,7 +340,7 @@ function MissionsPageInner({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold font-display">Missions & Discipline</h1>
-          <p className="text-xs text-zinc-400">100% private habits, wake-up system, deep focus & personal challenges.</p>
+          <p className="text-xs text-zinc-400">Private habits, wake-up system, deep focus &amp; challenges.</p>
         </div>
         <Button
           size="sm"
@@ -377,12 +367,19 @@ function MissionsPageInner({
               key={t.id}
               type="button"
               onClick={() => setSubTab(t.id as MissionSubTab)}
-              className={`h-10 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                active ? 'bg-emerald-500 text-zinc-950' : 'text-zinc-400 hover:text-white'
+              className={`relative h-10 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                active ? 'text-zinc-950' : 'text-zinc-400 hover:text-white'
               }`}
             >
-              <Icon className="h-3.5 w-3.5" />
-              <span className="truncate">{t.label}</span>
+              {active && (
+                <motion.span
+                  layoutId="missionsSubTab"
+                  transition={{ type: 'spring', stiffness: 450, damping: 35 }}
+                  className="absolute inset-0 rounded-xl bg-emerald-500"
+                />
+              )}
+              <Icon className="relative z-10 h-3.5 w-3.5" />
+              <span className="relative z-10 truncate">{t.label}</span>
             </button>
           );
         })}
@@ -392,25 +389,9 @@ function MissionsPageInner({
       {subTab === 'habits' && (
         <div className="space-y-4">
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-2">
-              <h2 className="font-display font-bold text-base">Your Active Habits ({activeHabits.length})</h2>
-              <Badge tone={isPro ? 'purple' : 'default'}>
-                {isPro ? 'Pro Unlimited' : `${activeHabits.length}/${maxActiveHabits} Free`}
-              </Badge>
-            </div>
-            <Button
-              size="sm"
-              variant={atFreeHabitLimit && !showCreateForm ? 'purple' : 'primary'}
-              onClick={() => {
-                if (!showCreateForm && atFreeHabitLimit) {
-                  setShowUpgradeModal(true);
-                  return;
-                }
-                setShowCreateForm((v) => !v);
-              }}
-            >
-              <Plus className="h-4 w-4" />{' '}
-              {showCreateForm ? 'Close Form' : atFreeHabitLimit ? 'Unlock Unlimited Habits' : 'New Habit'}
+            <h2 className="font-display font-bold text-base">Your Active Habits ({activeHabits.length})</h2>
+            <Button size="sm" onClick={() => setShowCreateForm((v) => !v)}>
+              <Plus className="h-4 w-4" /> {showCreateForm ? 'Close Form' : 'New Habit'}
             </Button>
           </div>
 
@@ -1151,7 +1132,7 @@ function MissionsPageInner({
 
           {/* Completion Certificate Modal */}
           {certChallenge && (
-            <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+            <div className="fixed inset-0 z-[60] bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
               <Card className="w-full max-w-md text-center space-y-4 border-amber-400/50 bg-gradient-to-b from-zinc-900 to-zinc-950 p-7">
                 <Award className="h-12 w-12 text-amber-400 mx-auto" />
                 <div className="text-xs uppercase tracking-[0.2em] text-amber-400 font-semibold">
@@ -1174,8 +1155,6 @@ function MissionsPageInner({
           )}
         </div>
       )}
-
-      <UpgradeProModal open={showUpgradeModal} onClose={() => setShowUpgradeModal(false)} />
     </div>
   );
 }

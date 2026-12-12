@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { motion } from 'framer-motion';
 import {
   Brain,
   ShieldCheck,
@@ -54,8 +55,6 @@ import {
   loadInstalledAndroidApps,
   openAndroidUsageAccessSettings,
 } from '@/lib/nativeAndroid';
-import { UsageAccessDisclosureModal } from '@/components/modals/UsageAccessDisclosureModal';
-import { UpgradeProModal } from '@/components/modals/UpgradeProModal';
 import type { AppClassification } from '@/types/domain';
 
 type AiSubTab = 'coach' | 'distractions' | 'reports' | 'controls';
@@ -73,7 +72,6 @@ export function AiInsightsPage() {
     rollbackAiModel,
     resetAiLearningModel,
     clearDistractionHistory,
-    isPro,
     pushToast,
   } = useApp();
 
@@ -82,8 +80,6 @@ export function AiInsightsPage() {
   const [activeRec, setActiveRec] = useState<BanditSelectionResult | null>(null);
   const [usageGranted, setUsageGranted] = useState<boolean>(false);
   const [refreshingStats, setRefreshingStats] = useState(false);
-  const [disclosureOpen, setDisclosureOpen] = useState(false);
-  const [upgradeOpen, setUpgradeOpen] = useState(false);
 
   // Manual distraction entry (for Web/PWA or non-phone interruptions)
   const [manualApp, setManualApp] = useState('Instagram / Social Media');
@@ -193,7 +189,7 @@ export function AiInsightsPage() {
             <h1 className="font-display text-2xl font-bold tracking-tight">AI Insights & Coach</h1>
           </div>
           <p className="text-xs text-zinc-400 mt-0.5">
-            Personalized behavioral learning coach powered by on-device statistics & contextual bandit RL. Strictly private — never shared with your friend.
+            On-device behavioral coach &amp; distraction insights — strictly private.
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
@@ -205,26 +201,8 @@ export function AiInsightsPage() {
           <Badge tone="emerald">
             <ShieldCheck className="h-3 w-3 mr-1" /> Private On-Device
           </Badge>
-          {!isPro && (
-            <Button size="sm" variant="purple" onClick={() => setUpgradeOpen(true)}>
-              Upgrade to Pro
-            </Button>
-          )}
         </div>
       </div>
-      <UpgradeProModal open={upgradeOpen} onClose={() => setUpgradeOpen(false)} />
-      <UsageAccessDisclosureModal
-        open={disclosureOpen}
-        onConsent={async () => {
-          setDisclosureOpen(false);
-          await updateAiPreferences({ distractionTrackingEnabled: true });
-          await openAndroidUsageAccessSettings();
-        }}
-        onDecline={() => {
-          setDisclosureOpen(false);
-          pushToast('Usage Access Declined', 'Core DUO features remain 100% available without Usage Access.');
-        }}
-      />
 
       {/* Sub-navigation */}
       <div className="grid grid-cols-4 gap-1.5 rounded-2xl bg-zinc-900/90 p-1.5 border border-white/10">
@@ -241,12 +219,19 @@ export function AiInsightsPage() {
               key={t.id}
               type="button"
               onClick={() => setSubTab(t.id as AiSubTab)}
-              className={`h-10 rounded-xl text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                active ? 'bg-purple-600 text-white shadow-lg shadow-purple-500/20' : 'text-zinc-400 hover:text-white'
+              className={`relative h-10 rounded-xl text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                active ? 'text-white' : 'text-zinc-400 hover:text-white'
               }`}
             >
-              <Icon className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{t.label}</span>
+              {active && (
+                <motion.span
+                  layoutId="aiSubTab"
+                  transition={{ type: 'spring', stiffness: 450, damping: 35 }}
+                  className="absolute inset-0 rounded-xl bg-purple-600 shadow-lg shadow-purple-500/20"
+                />
+              )}
+              <Icon className="relative z-10 h-3.5 w-3.5 shrink-0" />
+              <span className="relative z-10 truncate">{t.label}</span>
             </button>
           );
         })}
@@ -766,32 +751,35 @@ export function AiInsightsPage() {
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2">
                 <ShieldCheck className="h-4 w-4 text-emerald-400" />
-                <h2 className="font-display font-bold text-base">Android Usage Access Permission (Strictly Opt-In)</h2>
+                <h2 className="font-display font-bold text-base">Android Usage Access (Opt-In)</h2>
               </div>
               <Badge tone={usageGranted ? 'emerald' : 'default'}>
                 {isAndroid ? (usageGranted ? 'Granted' : 'Not Granted') : 'Android APK Feature'}
               </Badge>
             </div>
             <p className="text-xs text-zinc-300 leading-relaxed">
-              DUO uses Android&rsquo;s official <code>UsageStatsManager</code> solely on your own device to calculate foreground duration and openings for apps you select below. DUO <strong>never</strong> uses Accessibility Services, screen recording, keylogging, message reading, or friend surveillance. Declining or revoking this permission keeps all core habit, character, focus, and Pinterest features 100% functional.
+              Uses Android <code>UsageStatsManager</code> strictly on your device for apps you pick below — never shared with your friend.
             </p>
             <div className="flex flex-wrap gap-2">
               {isAndroid ? (
                 <>
                   <Button
                     size="sm"
-                    onClick={() => setDisclosureOpen(true)}
+                    onClick={async () => {
+                      await updateAiPreferences({ distractionTrackingEnabled: true });
+                      await openAndroidUsageAccessSettings();
+                    }}
                   >
-                    <Smartphone className="h-3.5 w-3.5" /> Enable / Review Android Usage Access
+                    <Smartphone className="h-3.5 w-3.5" /> Open Android Usage Access Settings
                   </Button>
                   <Button size="sm" variant="secondary" onClick={() => void handleLoadAndroidApps()}>
                     Load My Installed Launchable Apps
                   </Button>
                 </>
               ) : (
-                <Button size="sm" variant="secondary" onClick={() => setDisclosureOpen(true)}>
-                  <ShieldCheck className="h-3.5 w-3.5" /> View Usage Access Prominent Disclosure
-                </Button>
+                <div className="text-[11px] text-zinc-400">
+                  Install the DUO Android APK to track phone app usage locally.
+                </div>
               )}
             </div>
           </Card>

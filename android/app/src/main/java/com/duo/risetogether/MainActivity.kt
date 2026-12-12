@@ -11,7 +11,6 @@ class MainActivity : BridgeActivity() {
         // Register custom native Kotlin plugins before Bridge initialization
         registerPlugin(DistractionMonitorPlugin::class.java)
         registerPlugin(SecureKeystorePlugin::class.java)
-        registerPlugin(PlayBillingPlugin::class.java)
         super.onCreate(savedInstanceState)
         createNotificationChannels()
     }

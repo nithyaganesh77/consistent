@@ -9,7 +9,7 @@ export function Card({
   return (
     <div
       className={cn(
-        'glass-card rounded-2xl p-4 sm:p-5 transition-colors duration-200',
+        'glass-card rounded-2xl p-4 sm:p-5 transition-all duration-200 hover:border-white/15',
         className
       )}
       {...props}
@@ -56,7 +56,7 @@ export function Button({
   return (
     <button
       className={cn(
-        'inline-flex items-center justify-center gap-2 transition-all active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 cursor-pointer',
+        'inline-flex items-center justify-center gap-2 transition-all duration-150 active:scale-[0.96] disabled:opacity-50 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/80 cursor-pointer touch-manipulation',
         variants[variant],
         sizes[size],
         className

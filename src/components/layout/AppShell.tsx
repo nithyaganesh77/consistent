@@ -47,7 +47,6 @@ export function AppShell({
     dismissToast,
     celebrationModal,
     closeCelebrationModal,
-    authMode,
   } = useApp();
 
   return (
@@ -74,14 +73,19 @@ export function AppShell({
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl text-sm font-medium transition-all cursor-pointer ${
-                    active
-                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                      : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/5'
+                  className={`relative w-full flex items-center gap-3 px-3.5 py-3 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                    active ? 'text-emerald-300' : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/5'
                   }`}
                 >
-                  <Icon className="h-4.5 w-4.5" />
-                  {item.label}
+                  {active && (
+                    <motion.span
+                      layoutId="desktopNavPill"
+                      transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                      className="absolute inset-0 rounded-xl bg-emerald-500/15 border border-emerald-500/30"
+                    />
+                  )}
+                  <Icon className="relative z-10 h-4.5 w-4.5" />
+                  <span className="relative z-10">{item.label}</span>
                 </button>
               );
             })}
@@ -105,16 +109,13 @@ export function AppShell({
             <span className="text-amber-400 font-semibold">{workspace?.character.coins ?? 0} Coins</span>
           </div>
           <div className="text-[11px] text-emerald-400 flex items-center gap-1.5">
-            <ShieldCheck className="h-3.5 w-3.5" /> Zero-surveillance privacy active
+            <ShieldCheck className="h-3.5 w-3.5" /> Private &amp; Zero-Surveillance
           </div>
-          {authMode === 'local' && (
-            <div className="text-[10px] text-zinc-500">Local Offline-First Storage</div>
-          )}
         </div>
       </aside>
 
       {/* Main Scrollable Content */}
-      <main className="flex-1 min-w-0 pb-24 md:pb-8">
+      <main className="flex-1 min-w-0 pb-28 md:pb-8">
         {/* Offline / Sync / Easy Mode Status Banner */}
         {(!isOnline || pendingSyncCount > 0 || workspace?.profile.easyModeActive) && (
           <div className="sticky top-0 z-30 border-b border-white/10 bg-zinc-950/90 backdrop-blur-md px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -141,12 +142,12 @@ export function AppShell({
         <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-4 sm:pt-6">{children}</div>
       </main>
 
-      {/* Mobile 5-Tab Bottom Navigation Bar */}
+      {/* Mobile Floating Bottom Dock */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-white/10 bg-[#0b0b0f]/95 light:bg-white/95 backdrop-blur-xl pb-[env(safe-area-inset-bottom)]"
+        className="md:hidden fixed bottom-2.5 inset-x-2.5 z-40 rounded-2xl border border-white/12 bg-[#0d0d12]/92 light:bg-white/95 backdrop-blur-2xl shadow-2xl pb-[env(safe-area-inset-bottom)]"
       >
-        <div className="grid grid-cols-6 h-16 max-w-lg mx-auto">
+        <div className="grid grid-cols-6 h-15 max-w-lg mx-auto px-1">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -155,12 +156,19 @@ export function AppShell({
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                  active ? 'text-emerald-400' : 'text-zinc-500 hover:text-zinc-300'
+                className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors cursor-pointer touch-manipulation ${
+                  active ? 'text-emerald-300' : 'text-zinc-500 hover:text-zinc-300'
                 }`}
               >
-                <Icon className={`h-5 w-5 ${active ? 'scale-110 transition-transform' : ''}`} />
-                <span>{item.label}</span>
+                {active && (
+                  <motion.span
+                    layoutId="mobileNavPill"
+                    transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                    className="absolute inset-x-1 inset-y-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/25"
+                  />
+                )}
+                <Icon className={`relative z-10 h-4.5 w-4.5 ${active ? 'scale-110 transition-transform' : ''}`} />
+                <span className="relative z-10 truncate max-w-full px-0.5">{item.label}</span>
               </button>
             );
           })}
@@ -210,7 +218,7 @@ export function AppShell({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
           >
             <motion.div
               initial={{ scale: 0.9, y: 20 }}

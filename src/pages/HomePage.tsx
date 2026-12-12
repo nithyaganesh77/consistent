@@ -91,6 +91,18 @@ function HomePageInner({
   const [fullscreenPoster, setFullscreenPoster] = useState<FullscreenPosterTarget | null>(null);
   const [showNotifs, setShowNotifs] = useState(false);
   const [dismissedRules, setDismissedRules] = useState<string[]>([]);
+  const [avatarTapped, setAvatarTapped] = useState(false);
+  const [xpBurstHabitId, setXpBurstHabitId] = useState<string | null>(null);
+
+  const handleToggleHabit = async (habitId: string, targetValue: number, isDone: boolean) => {
+    if (isDone) {
+      await undoHabit(habitId);
+      return;
+    }
+    setXpBurstHabitId(habitId);
+    setTimeout(() => setXpBurstHabitId((cur) => (cur === habitId ? null : cur)), 1100);
+    await completeHabit(habitId, 'completed', targetValue);
+  };
 
   const { profile, settings, character, habits, habitLogs, wakeupLogs, comebackLogs } = workspace;
   const activeHabits = useMemo(
@@ -264,18 +276,18 @@ function HomePageInner({
         </div>
       </header>
 
-      {/* Quick Routine & Action Pills */}
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="amber" onClick={onOpenMorning}>
+      {/* Quick Routine & Action Strip */}
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+        <Button size="sm" variant="amber" className="shrink-0" onClick={onOpenMorning}>
           <Sunrise className="h-3.5 w-3.5" /> Morning Routine
         </Button>
-        <Button size="sm" variant="purple" onClick={onOpenMotivateMe}>
+        <Button size="sm" variant="purple" className="shrink-0" onClick={onOpenMotivateMe}>
           <Flame className="h-3.5 w-3.5" /> MOTIVATE ME
         </Button>
-        <Button size="sm" variant="secondary" onClick={onOpenRescue}>
+        <Button size="sm" variant="secondary" className="shrink-0" onClick={onOpenRescue}>
           <Zap className="h-3.5 w-3.5 text-amber-400" /> I don’t feel like doing it
         </Button>
-        <Button size="sm" variant="secondary" onClick={onOpenEvening}>
+        <Button size="sm" variant="secondary" className="shrink-0" onClick={onOpenEvening}>
           <Moon className="h-3.5 w-3.5 text-purple-400" /> Evening Reflection
         </Button>
       </div>
@@ -425,7 +437,7 @@ function HomePageInner({
         </div>
 
         {showingBoard && primaryBoard ? (
-          <Card className="p-3 sm:p-4 space-y-2.5">
+          <Card className="p-3 sm:p-4 space-y-2">
             <PinterestEmbed
               type="board"
               url={primaryBoard.boardUrl}
@@ -464,32 +476,30 @@ function HomePageInner({
           )
         )}
 
-        <div className="rounded-xl border border-white/10 bg-zinc-900/60 px-3.5 py-2.5 text-xs">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <span className="text-zinc-400">
-              {workspace.pinterestPins.length > 0
-                ? `${workspace.pinterestPins.length} synced Pin(s) in daily rotation • Live board updates automatically`
-                : 'Auto-updating from your Pinterest Motivation board — save new posters in Pinterest anytime.'}
-            </span>
-            <div className="flex items-center gap-3 shrink-0">
-              {primaryBoard && (
-                <a
-                  href={primaryBoard.boardUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-emerald-400 font-semibold hover:text-emerald-300 inline-flex items-center gap-1"
-                >
-                  Open Board <ExternalLink className="h-3.5 w-3.5" />
-                </a>
-              )}
-              <button
-                type="button"
-                onClick={() => setActiveTab('motivation')}
-                className="text-purple-300 font-semibold hover:text-purple-200 inline-flex items-center gap-1 cursor-pointer"
+        <div className="flex items-center justify-between gap-2 px-1 text-xs">
+          <span className="text-zinc-500">
+            {workspace.pinterestPins.length > 0
+              ? `${workspace.pinterestPins.length} synced pins • Daily rotation`
+              : 'Live Pinterest Motivation Board'}
+          </span>
+          <div className="flex items-center gap-3 shrink-0">
+            {primaryBoard && (
+              <a
+                href={primaryBoard.boardUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-emerald-400 font-medium hover:text-emerald-300 inline-flex items-center gap-1"
               >
-                Motivation Hub <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
+                Open Board <ExternalLink className="h-3 w-3" />
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => setActiveTab('motivation')}
+              className="text-purple-300 font-medium hover:text-purple-200 inline-flex items-center gap-0.5 cursor-pointer"
+            >
+              Gallery <ChevronRight className="h-3.5 w-3.5" />
+            </button>
           </div>
         </div>
       </section>
@@ -536,16 +546,23 @@ function HomePageInner({
             </Button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {/* Current User Character */}
-            <div className="rounded-2xl border border-emerald-500/25 bg-zinc-950/60 p-4 flex items-center gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            {/* Current User Character (Interactive tap-to-celebrate) */}
+            <motion.div
+              whileTap={{ scale: 0.985 }}
+              onClick={() => {
+                setAvatarTapped(true);
+                setTimeout(() => setAvatarTapped(false), 1200);
+              }}
+              className="rounded-2xl border border-emerald-500/25 bg-zinc-950/60 p-4 flex items-center gap-4 cursor-pointer hover:border-emerald-400/45 transition-colors"
+            >
               <CharacterRenderer
                 name={character.characterName}
                 style={character.style}
                 customization={character.customization}
                 level={character.level}
                 evolutionStage={character.evolutionStage}
-                animationState={characterAnim}
+                animationState={avatarTapped ? 'celebrating' : characterAnim}
                 size="sm"
               />
               <div className="flex-1 min-w-0 space-y-2">
@@ -574,12 +591,12 @@ function HomePageInner({
                 </div>
 
                 <div className="flex flex-wrap gap-2 text-[11px] text-zinc-300">
-                  <span>🔥 {streaks.currentStreak}d streak</span>
-                  <span>✅ {todaySummary.completionPercent}% today</span>
+                  <span>🔥 {streaks.currentStreak}d</span>
+                  <span>✅ {todaySummary.completionPercent}%</span>
                   <span>🪙 {character.coins}</span>
                 </div>
               </div>
-            </div>
+            </motion.div>
 
             {/* Friend's Character OR Solo Invite Slot */}
             {duoRoom?.partner ? (
@@ -593,40 +610,36 @@ function HomePageInner({
                   isPartner={true}
                   size="sm"
                 />
-                <div className="flex-1 min-w-0 space-y-2">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-display font-bold text-base truncate">
-                        {duoRoom.partner.characterName}
-                      </span>
-                      <Badge tone="purple">DUO Partner</Badge>
-                    </div>
-                    <div className="text-xs text-zinc-400">
-                      {duoRoom.partner.level !== null
-                        ? `Lv.${duoRoom.partner.level} • ${duoRoom.partner.evolutionStage}`
-                        : 'Growing privately alongside you'}
-                    </div>
+                <div className="flex-1 min-w-0 space-y-1.5">
+                  <div className="flex items-center gap-2">
+                    <span className="font-display font-bold text-base truncate">
+                      {duoRoom.partner.characterName}
+                    </span>
+                    <Badge tone="purple">Partner</Badge>
+                  </div>
+                  <div className="text-xs text-zinc-400">
+                    {duoRoom.partner.level !== null
+                      ? `Lv.${duoRoom.partner.level} • ${duoRoom.partner.evolutionStage}`
+                      : 'Growing alongside you'}
                   </div>
                   {duoRoom.partner.overallChallengePercent !== null && (
                     <div className="text-xs text-purple-300">
-                      Overall Challenge Progress: <strong>{duoRoom.partner.overallChallengePercent}%</strong>
+                      Challenge: <strong>{duoRoom.partner.overallChallengePercent}%</strong>
                     </div>
                   )}
-                  <div className="text-[11px] text-zinc-500">
-                    Individual habits, schedule & wake-up times stay private.
-                  </div>
+                  <div className="text-[11px] text-zinc-500">Private habits never shared</div>
                 </div>
               </div>
             ) : (
               <div className="rounded-2xl border border-dashed border-white/15 bg-zinc-950/40 p-4 flex flex-col items-center justify-center text-center gap-2">
-                <Users className="h-7 w-7 text-purple-400" />
+                <Users className="h-6 w-6 text-purple-400" />
                 <div className="text-sm font-semibold">
-                  {duoRoom ? 'Waiting for your friend to join' : 'Solo Mode Active'}
+                  {duoRoom ? 'Waiting for your friend' : 'Solo Mode Active'}
                 </div>
                 <p className="text-xs text-zinc-400 max-w-xs">
                   {duoRoom?.inviteCode
-                    ? `Share invite code ${duoRoom.inviteCode} (expires in 24h) to bring your friend’s character here.`
-                    : 'Invite 1 friend into a private DUO room. Only character appearance & name are shared by default.'}
+                    ? `Code: ${duoRoom.inviteCode} (24h)`
+                    : 'Invite 1 friend privately — only avatar & name are shared.'}
                 </p>
                 <Button size="sm" variant="secondary" onClick={() => setActiveTab('profile')}>
                   Manage DUO Room
@@ -639,33 +652,42 @@ function HomePageInner({
 
       {/* 5. TODAY'S MISSIONS CHECKLIST */}
       <section aria-label="Today's Missions" className="space-y-3">
-        <div className="flex items-center justify-between flex-wrap gap-2">
-          <div>
-            <h2 className="font-display font-bold text-lg">Today’s Missions</h2>
-            <p className="text-xs text-zinc-400">
-              {todaySummary.totalCompletedCount} of {todaySummary.eligibleCount} eligible habits completed today
-            </p>
+        <div className="space-y-2">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <h2 className="font-display font-bold text-lg">Today’s Missions</h2>
+              <p className="text-xs text-zinc-400">
+                {todaySummary.totalCompletedCount} of {todaySummary.eligibleCount} done ({todaySummary.completionPercent}%)
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant={profile.easyModeActive ? 'purple' : 'secondary'}
+                onClick={() => void updateProfile({ easyModeActive: !profile.easyModeActive })}
+              >
+                <Zap className="h-3.5 w-3.5" /> {profile.easyModeActive ? 'Easy Mode: ON' : 'Easy Mode'}
+              </Button>
+              <Button size="sm" onClick={() => setActiveTab('missions')}>
+                <Plus className="h-3.5 w-3.5" /> Manage
+              </Button>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <Button
-              size="sm"
-              variant={profile.easyModeActive ? 'purple' : 'secondary'}
-              onClick={() => void updateProfile({ easyModeActive: !profile.easyModeActive })}
-            >
-              <Zap className="h-3.5 w-3.5" /> {profile.easyModeActive ? 'Easy Mode: ON' : 'Easy Mode'}
-            </Button>
-            <Button size="sm" onClick={() => setActiveTab('missions')}>
-              <Plus className="h-3.5 w-3.5" /> Manage
-            </Button>
+          <div className="h-1.5 rounded-full bg-zinc-800/80 overflow-hidden">
+            <motion.div
+              className="h-full bg-gradient-to-r from-emerald-500 to-purple-500 rounded-full"
+              initial={false}
+              animate={{ width: `${todaySummary.completionPercent}%` }}
+              transition={{ type: 'spring', stiffness: 260, damping: 28 }}
+            />
           </div>
         </div>
 
         {todaysEligibleHabits.length === 0 ? (
-          <Card className="text-center py-8 space-y-3">
-            <Target className="h-8 w-8 text-emerald-400 mx-auto" />
-            <div className="font-semibold">No habits scheduled for today yet</div>
-            <p className="text-xs text-zinc-400">Start small — pick 3 core daily habits to build momentum.</p>
-            <Button onClick={() => setActiveTab('missions')}>Add Your First Habit</Button>
+          <Card className="text-center py-6 space-y-2.5">
+            <Target className="h-7 w-7 text-emerald-400 mx-auto" />
+            <div className="font-semibold text-sm">No missions scheduled today</div>
+            <Button size="sm" onClick={() => setActiveTab('missions')}>Add Your First Habit</Button>
           </Card>
         ) : (
           <div className="space-y-2.5">
@@ -674,91 +696,112 @@ function HomePageInner({
               const isFull = log?.status === 'completed';
               const isMin = log?.status === 'minimum_completed';
               const isDone = isFull || isMin;
+              const xpReward = profile.easyModeActive ? 5 : h.isPriority || h.difficulty !== 'normal' ? 20 : 10;
 
               return (
-                <Card
+                <motion.div
                   key={h.id}
-                  className={`p-3.5 sm:p-4 flex items-center justify-between gap-3 border transition-all ${
-                    isDone ? 'border-emerald-500/35 bg-emerald-950/15' : 'border-white/10'
-                  }`}
+                  layout
+                  transition={{ duration: 0.18 }}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div
-                      className="h-10 w-10 rounded-xl flex items-center justify-center shrink-0 border border-white/10"
-                      style={{ backgroundColor: `${h.color}22`, color: h.color }}
-                    >
-                      {isDone ? <Check className="h-5 w-5 text-emerald-400" /> : <Target className="h-5 w-5" />}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className={`font-semibold text-sm truncate ${isDone ? 'line-through text-zinc-400' : ''}`}>
-                          {h.name}
-                        </span>
-                        {h.isPriority && <Badge tone="emerald">Priority</Badge>}
-                        {isMin && <Badge tone="purple">Minimum</Badge>}
-                      </div>
-                      <div className="text-xs text-zinc-400 flex flex-wrap items-center gap-2 mt-0.5">
-                        {h.targetTime && (
-                          <span className="inline-flex items-center gap-1">
-                            <Clock className="h-3 w-3" /> {h.targetTime}
-                          </span>
-                        )}
-                        <span>
-                          {profile.easyModeActive && h.minimumVersion
-                            ? `Easy: ${h.minimumVersion}`
-                            : `${h.targetValue} ${h.targetUnit}`}
-                        </span>
-                        <span className="text-emerald-400 font-medium">
-                          +{profile.easyModeActive ? 5 : h.isPriority || h.difficulty !== 'normal' ? 20 : 10} XP
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {isDone ? (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => void undoHabit(h.id)}
-                        aria-label={`Undo ${h.name}`}
+                  <Card
+                    className={`p-3.5 sm:p-4 flex items-center justify-between gap-3 border transition-all ${
+                      isDone ? 'border-emerald-500/35 bg-emerald-950/15' : 'border-white/10 hover:border-white/20'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.85 }}
+                        onClick={() => void handleToggleHabit(h.id, h.targetValue, isDone)}
+                        aria-label={isDone ? `Mark ${h.name} incomplete` : `Toggle ${h.name} complete`}
+                        className={`h-10 w-10 rounded-xl flex items-center justify-center shrink-0 border transition-all cursor-pointer ${
+                          isDone
+                            ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-300'
+                            : 'border-white/15 hover:border-emerald-400/50'
+                        }`}
+                        style={!isDone ? { backgroundColor: `${h.color}20`, color: h.color } : undefined}
                       >
-                        <Undo2 className="h-4 w-4" /> Undo
-                      </Button>
-                    ) : (
-                      <>
-                        {profile.easyModeActive ? (
-                          <Button
-                            size="sm"
-                            variant="purple"
-                            onClick={() => void completeHabit(h.id, 'minimum_completed', 1)}
-                          >
-                            Done (Easy)
-                          </Button>
-                        ) : (
-                          <>
-                            {h.minimumVersion && (
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                title={`Minimum version: ${h.minimumVersion}`}
-                                onClick={() => void completeHabit(h.id, 'minimum_completed', 1)}
-                              >
-                                Min
-                              </Button>
-                            )}
+                        {isDone ? <Check className="h-5 w-5" /> : <Target className="h-5 w-5" />}
+                      </motion.button>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className={`font-semibold text-sm truncate ${isDone ? 'line-through text-zinc-400' : ''}`}>
+                            {h.name}
+                          </span>
+                          {h.isPriority && <Badge tone="emerald">Priority</Badge>}
+                          {isMin && <Badge tone="purple">Minimum</Badge>}
+                          {xpBurstHabitId === h.id && (
+                            <motion.span
+                              initial={{ opacity: 0, y: 4, scale: 0.9 }}
+                              animate={{ opacity: 1, y: -2, scale: 1 }}
+                              className="text-[11px] font-bold text-emerald-300 bg-emerald-500/20 px-2 py-0.5 rounded-full"
+                            >
+                              +{xpReward} XP!
+                            </motion.span>
+                          )}
+                        </div>
+                        <div className="text-xs text-zinc-400 flex flex-wrap items-center gap-2 mt-0.5">
+                          {h.targetTime && (
+                            <span className="inline-flex items-center gap-1">
+                              <Clock className="h-3 w-3" /> {h.targetTime}
+                            </span>
+                          )}
+                          <span>
+                            {profile.easyModeActive && h.minimumVersion
+                              ? `Easy: ${h.minimumVersion}`
+                              : `${h.targetValue} ${h.targetUnit}`}
+                          </span>
+                          <span className="text-emerald-400 font-medium">+{xpReward} XP</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {isDone ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => void undoHabit(h.id)}
+                          aria-label={`Undo ${h.name}`}
+                        >
+                          <Undo2 className="h-4 w-4" /> Undo
+                        </Button>
+                      ) : (
+                        <>
+                          {profile.easyModeActive ? (
                             <Button
                               size="sm"
-                              onClick={() => void completeHabit(h.id, 'completed', h.targetValue)}
+                              variant="purple"
+                              onClick={() => void completeHabit(h.id, 'minimum_completed', 1)}
                             >
-                              Complete
+                              Done (Easy)
                             </Button>
-                          </>
-                        )}
-                      </>
-                    )}
-                  </div>
-                </Card>
+                          ) : (
+                            <>
+                              {h.minimumVersion && (
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  title={`Minimum version: ${h.minimumVersion}`}
+                                  onClick={() => void completeHabit(h.id, 'minimum_completed', 1)}
+                                >
+                                  Min
+                                </Button>
+                              )}
+                              <Button
+                                size="sm"
+                                onClick={() => void handleToggleHabit(h.id, h.targetValue, false)}
+                              >
+                                Complete
+                              </Button>
+                            </>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </Card>
+                </motion.div>
               );
             })}
           </div>

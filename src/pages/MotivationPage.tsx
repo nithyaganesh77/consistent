@@ -1226,7 +1226,7 @@ function MotivationPageInner({
           </div>
 
           {visFullscreen && (
-            <div className="fixed inset-0 z-50 bg-black/95 p-6 overflow-y-auto space-y-6">
+            <div className="fixed inset-0 z-[60] bg-black/95 p-6 overflow-y-auto space-y-6">
               <div className="max-w-4xl mx-auto flex items-center justify-between">
                 <h2 className="text-2xl font-bold font-display">Your Vision Board Presentation</h2>
                 <Button variant="secondary" onClick={() => setVisFullscreen(false)}>Close</Button>

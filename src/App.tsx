@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import { AppProvider, useApp } from '@/store/AppContext';
 import { AppShell } from '@/components/layout/AppShell';
 import { AuthPage } from '@/pages/AuthPage';
@@ -8,7 +9,6 @@ import { MotivateMeModal } from '@/components/modals/MotivateMeModal';
 import { ProcrastinationRescueModal } from '@/components/modals/ProcrastinationRescueModal';
 import { EveningReflectionModal, MorningRoutineModal } from '@/components/modals/MorningEveningModal';
 import { initNativeAndroidShell } from '@/lib/nativeAndroid';
-import { getPublicLegalRoute, PublicLegalPage, type LegalRouteKind } from '@/pages/LegalPages';
 
 const MissionsPage = lazy(() => import('@/pages/MissionsPage').then((m) => ({ default: m.MissionsPage })));
 const AiInsightsPage = lazy(() => import('@/pages/AiInsightsPage').then((m) => ({ default: m.AiInsightsPage })));
@@ -30,15 +30,6 @@ function AppContent() {
   const [rescueOpen, setRescueOpen] = useState(false);
   const [morningOpen, setMorningOpen] = useState(false);
   const [eveningOpen, setEveningOpen] = useState(false);
-  const [legalRoute, setLegalRoute] = useState<LegalRouteKind | null>(() =>
-    typeof window !== 'undefined' ? getPublicLegalRoute(window.location.pathname) : null
-  );
-
-  useEffect(() => {
-    const onPop = () => setLegalRoute(getPublicLegalRoute(window.location.pathname));
-    window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
-  }, []);
 
   // Native Android back button, StatusBar, SplashScreen & deep links
   useEffect(() => {
@@ -53,10 +44,7 @@ function AppContent() {
         return false;
       },
       (url) => {
-        if (url.includes('/privacy')) { window.history.pushState({}, '', '/privacy'); setLegalRoute('privacy'); }
-        else if (url.includes('/terms')) { window.history.pushState({}, '', '/terms'); setLegalRoute('terms'); }
-        else if (url.includes('/delete-account')) { window.history.pushState({}, '', '/delete-account'); setLegalRoute('delete-account'); }
-        else if (url.includes('/ai')) setActiveTab('ai');
+        if (url.includes('/ai')) setActiveTab('ai');
         else if (url.includes('/missions')) setActiveTab('missions');
         else if (url.includes('/motivation')) setActiveTab('motivation');
         else if (url.includes('/progress')) setActiveTab('progress');
@@ -67,10 +55,6 @@ function AppContent() {
     });
     return () => { cleanup?.(); };
   }, [activeTab, setActiveTab, motivateOpen, rescueOpen, morningOpen, eveningOpen]);
-
-  if (legalRoute) {
-    return <PublicLegalPage kind={legalRoute} />;
-  }
 
   if (isLoading) {
     return (
@@ -98,24 +82,34 @@ function AppContent() {
         onOpenRescue={() => setRescueOpen(true)}
       >
         <Suspense fallback={<PageLoader />}>
-          {activeTab === 'home' && (
-            <HomePage
-              onOpenMotivateMe={() => setMotivateOpen(true)}
-              onOpenRescue={() => setRescueOpen(true)}
-              onOpenMorning={() => setMorningOpen(true)}
-              onOpenEvening={() => setEveningOpen(true)}
-            />
-          )}
-          {activeTab === 'missions' && <MissionsPage />}
-          {activeTab === 'ai' && <AiInsightsPage />}
-          {activeTab === 'progress' && <ProgressPage />}
-          {activeTab === 'motivation' && (
-            <MotivationPage
-              onOpenMotivateMe={() => setMotivateOpen(true)}
-              onOpenRescue={() => setRescueOpen(true)}
-            />
-          )}
-          {activeTab === 'profile' && <ProfilePage />}
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={activeTab}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.16, ease: 'easeOut' }}
+            >
+              {activeTab === 'home' && (
+                <HomePage
+                  onOpenMotivateMe={() => setMotivateOpen(true)}
+                  onOpenRescue={() => setRescueOpen(true)}
+                  onOpenMorning={() => setMorningOpen(true)}
+                  onOpenEvening={() => setEveningOpen(true)}
+                />
+              )}
+              {activeTab === 'missions' && <MissionsPage />}
+              {activeTab === 'ai' && <AiInsightsPage />}
+              {activeTab === 'progress' && <ProgressPage />}
+              {activeTab === 'motivation' && (
+                <MotivationPage
+                  onOpenMotivateMe={() => setMotivateOpen(true)}
+                  onOpenRescue={() => setRescueOpen(true)}
+                />
+              )}
+              {activeTab === 'profile' && <ProfilePage />}
+            </motion.div>
+          </AnimatePresence>
         </Suspense>
       </AppShell>
 

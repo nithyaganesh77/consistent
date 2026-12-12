@@ -302,7 +302,7 @@ export function PosterFullscreenModal({
       role="dialog"
       aria-modal="true"
       aria-label={`Fullscreen poster: ${item.title}`}
-      className="fixed inset-0 z-50 bg-[#050507]/96 backdrop-blur-2xl flex flex-col justify-between p-4 sm:p-6 overflow-y-auto"
+      className="fixed inset-0 z-[60] bg-[#050507]/96 backdrop-blur-2xl flex flex-col justify-between p-4 sm:p-6 overflow-y-auto"
     >
       <div className="max-w-4xl w-full mx-auto flex items-center justify-between gap-2">
         <div className="min-w-0">

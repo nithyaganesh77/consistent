@@ -95,7 +95,7 @@ export function MotivateMeModal({ open, onClose }: { open: boolean; onClose: () 
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#050507]/98 backdrop-blur-2xl flex flex-col justify-between p-4 sm:p-8 overflow-y-auto">
+    <div className="fixed inset-0 z-[60] bg-[#050507]/98 backdrop-blur-2xl flex flex-col justify-between p-4 sm:p-8 overflow-y-auto">
       {/* Top Bar */}
       <div className="max-w-3xl w-full mx-auto flex items-center justify-between gap-3">
         <div className="flex items-center gap-2">

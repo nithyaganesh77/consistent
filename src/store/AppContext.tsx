@@ -26,20 +26,12 @@ import type {
   PinterestBoardItem,
   PinterestPinItem,
   SharingPreferences,
-  UserEntitlement,
   UserProfile,
   UserSettings,
   UserWorkspaceData,
   VisionBoardItem,
   WakeupLog,
 } from '@/types/domain';
-import {
-  DEFAULT_FREE_ENTITLEMENT,
-  fetchServerEntitlement,
-  purchasePlanOnGooglePlay,
-  restorePurchasesFromGooglePlay,
-  type DuoproPlanOption,
-} from '@/lib/billing';
 import {
   clearAndroidKeystoreOnLogout,
   clearNativeDistractionCache,
@@ -349,13 +341,6 @@ interface AppContextValue {
   resetAiLearningModel: () => Promise<void>;
   clearDistractionHistory: () => Promise<void>;
   syncNativeNotifications: () => Promise<{ ok: boolean; scheduledCount: number; message: string }>;
-
-  // Commercial Plans & Server-Verified Play Entitlements
-  entitlement: UserEntitlement;
-  isPro: boolean;
-  refreshEntitlement: () => Promise<UserEntitlement>;
-  purchaseProPlan: (plan: DuoproPlanOption) => Promise<{ ok: boolean; entitlement?: UserEntitlement; message: string }>;
-  restoreProPurchases: () => Promise<{ ok: boolean; entitlement?: UserEntitlement; message: string }>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -407,7 +392,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const hydratedUserIdRef = useRef<string | null>(null);
   const authTransitionInProgressRef = useRef(false);
   const cloudChainRef = useRef<Promise<void>>(Promise.resolve());
-  const [entitlement, setEntitlement] = useState<UserEntitlement>({ ...DEFAULT_FREE_ENTITLEMENT });
 
   const pushToast = useCallback((title: string, description?: string, tone: ToastNotice['tone'] = 'emerald') => {
     const id = generateId('toast');
@@ -588,10 +572,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!mounted) return;
       applyWorkspace(ws);
       await refreshDuoRoomForUser(u.id);
-      if (navigator.onLine) {
-        const ent = await fetchServerEntitlement();
-        if (mounted) setEntitlement(ent);
-      }
     }
 
     async function boot() {
@@ -679,7 +659,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             setUserId(null);
             applyWorkspace(null);
             setDuoRoom(null);
-            setEntitlement({ ...DEFAULT_FREE_ENTITLEMENT });
             setActiveTab('home');
           }
         }).data.subscription
@@ -1120,7 +1099,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setUserId(null);
     applyWorkspace(null);
     setDuoRoom(null);
-    setEntitlement({ ...DEFAULT_FREE_ENTITLEMENT });
     setActiveTab('home');
   }, [applyWorkspace]);
 
@@ -1146,7 +1124,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setUserId(null);
     applyWorkspace(null);
     setDuoRoom(null);
-    setEntitlement({ ...DEFAULT_FREE_ENTITLEMENT });
     pushToast('Account deleted', 'Your personal data has been permanently removed.', 'rose');
   }, [applyWorkspace, userId, pushToast]);
 
@@ -3418,28 +3395,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return res;
   }, [userId, queueCloud]);
 
-  const refreshEntitlement = useCallback(async () => {
-    const ent = await fetchServerEntitlement();
-    setEntitlement(ent);
-    return ent;
-  }, []);
-
-  const purchaseProPlan = useCallback(
-    async (plan: DuoproPlanOption) => {
-      if (!userId) return { ok: false, message: 'Please sign in first.' };
-      const res = await purchasePlanOnGooglePlay(plan, userId);
-      if (res.entitlement) setEntitlement(res.entitlement);
-      return res;
-    },
-    [userId]
-  );
-
-  const restoreProPurchases = useCallback(async () => {
-    const res = await restorePurchasesFromGooglePlay();
-    if (res.entitlement) setEntitlement(res.entitlement);
-    return res;
-  }, []);
-
   const value: AppContextValue = {
     authMode,
     authCallbackError,
@@ -3532,11 +3487,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     resetAiLearningModel,
     clearDistractionHistory,
     syncNativeNotifications,
-    entitlement,
-    isPro: entitlement.planTier === 'pro',
-    refreshEntitlement,
-    purchaseProPlan,
-    restoreProPurchases,
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

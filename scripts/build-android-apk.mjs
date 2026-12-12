@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-const mode = (process.argv[2] || 'all').toLowerCase(); // debug | release | aab | both | all
+const mode = (process.argv[2] || 'release').toLowerCase(); // debug | release | both | all
 const rootDir = process.cwd();
 const androidDir = path.join(rootDir, 'android');
 const outDir = path.join(rootDir, 'release-apks');

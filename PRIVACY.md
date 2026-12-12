@@ -11,7 +11,7 @@ DUO is a personal self-improvement application for two friends — never surveil
 - Only minimal aggregated daily/hourly summaries sync to your private Supabase tables, and ONLY if you explicitly enable **Sync Aggregate Insights to My Private Cloud** (OFF by default).
 
 ## 3. Strict Prohibitions
-DUO does NOT implement: Accessibility Services, screen recording, keystroke logging, message reading, notification interception, location tracking, browser history extraction, hidden background spying, or competitive leaderboards.
+DUO does NOT implement: Accessibility Services, screen recording, keystroke logging, message reading, notification interception, location tracking, browser history extraction, hidden background spying, advertising SDKs, or competitive leaderboards.
 
 ## 4. Full User Control
 Inside **AI Insights → Privacy & Apps** and **Profile → Settings**, you can anytime:
@@ -22,9 +22,3 @@ Inside **AI Insights → Privacy & Apps** and **Profile → Settings**, you can 
 - Clear all local & cloud distraction history
 - Export all personal data as JSON (`export-user-data` Edge Function)
 - Permanently delete your account, private media files, and all database records (`delete-user-account` Edge Function)
-
-## 5. Commercial Billing & Store Legal Transparency
-- Public web policies & account deletion portal are hosted at `https://duo-rise-together.pages.dev/privacy`, `https://duo-rise-together.pages.dev/terms`, and `https://duo-rise-together.pages.dev/delete-account`.
-- Android `UsageStatsManager` permission is gated behind a Google Play policy-compliant Prominent Disclosure modal (`UsageAccessDisclosureModal.tsx`) requiring explicit user consent before opening Android Settings.
-- Optional `DUO Pro` purchases (`com.android.billingclient:billing-ktx:8.0.0`) process payment cards/UPI exclusively through Google Play; DUO stores only server-verified subscription status and hashed purchase tokens strictly for entitlement management.
-- DUO integrates zero ad SDKs and never sells or shares habit, AI, or distraction data for advertising.

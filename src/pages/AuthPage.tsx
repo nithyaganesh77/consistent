@@ -14,7 +14,6 @@ import {
 import { useApp } from '@/store/AppContext';
 import { Button, Card, Input, Badge } from '@/components/ui/Primitives';
 import { normalizeUsername } from '@/lib/usernameAuth';
-import { navigateToPublicRoute } from '@/pages/LegalPages';
 
 export function AuthPage() {
   const {
@@ -324,31 +323,6 @@ export function AuthPage() {
           </div>
         )}
 
-        <div className="mt-4 flex flex-wrap items-center justify-center gap-3 text-[11px] text-zinc-400">
-          <button
-            type="button"
-            onClick={() => navigateToPublicRoute('/privacy')}
-            className="underline hover:text-zinc-200 transition-colors"
-          >
-            Privacy Policy
-          </button>
-          <span aria-hidden="true">•</span>
-          <button
-            type="button"
-            onClick={() => navigateToPublicRoute('/terms')}
-            className="underline hover:text-zinc-200 transition-colors"
-          >
-            Terms of Service
-          </button>
-          <span aria-hidden="true">•</span>
-          <button
-            type="button"
-            onClick={() => navigateToPublicRoute('/delete-account')}
-            className="underline hover:text-zinc-200 transition-colors"
-          >
-            Account Deletion
-          </button>
-        </div>
       </motion.div>
     </div>
   );
