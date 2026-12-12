@@ -997,7 +997,13 @@ function MotivationPageInner({
                 </div>
               )}
 
-              <Button type="submit" size="sm">Save to Private Vault</Button>
+              <Button
+                type="submit"
+                size="sm"
+                disabled={uploadProgress !== null && uploadProgress < 100}
+              >
+                {uploadProgress !== null && uploadProgress < 100 ? `Uploading (${uploadProgress}%)...` : 'Save to Private Vault'}
+              </Button>
             </form>
           </Card>
 
